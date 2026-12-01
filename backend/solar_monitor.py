@@ -1045,6 +1045,9 @@ class SolarBackendService:
         self._last_history_save_time = 0.0
         self._last_history_publish_time = 0.0
         self._last_cloud_history_publish_time = 0.0
+        self._last_cloud_telemetry_time = 0.0
+        self._last_cloud_stats_time = 0.0
+        self._last_cloud_soc: Optional[float] = None
         self._last_stats_publish_time = 0.0
         self._last_telemetry_integrate_time = time.time()
         self._live_extra_pv_kwh = 0.0
@@ -1153,7 +1156,7 @@ class SolarBackendService:
             # Suscribirse a comandos desde la app móvil (ej. solicitud de historial o prueba de alerta)
             client.subscribe("hogar/solar/comando", qos=1)
             self._publish_24h_history(include_cloud=False)
-            self._publish_energy_stats()
+            self._publish_energy_stats(include_cloud=False)
         else:
             logger.error(f"Fallo al conectar a MQTT local, código: {reason_code}")
 
@@ -1168,7 +1171,7 @@ class SolarBackendService:
             logger.info(f"☁️ Conectado al Broker MQTT en la nube: {host}:{port}")
             client.subscribe("hogar/solar/comando", qos=1)
             self._publish_24h_history(include_cloud=True)
-            self._publish_energy_stats()
+            self._publish_energy_stats(include_cloud=True)
         else:
             self.cloud_connected = False
             logger.error(f"Fallo al conectar al Broker MQTT nube, código: {reason_code}")
@@ -1181,11 +1184,12 @@ class SolarBackendService:
         """Permite a la app Flutter pedir el historial bajo demanda o simular una alerta crítica."""
         try:
             payload = msg.payload.decode("utf-8").strip()
-            logger.info(f"Comando recibido en {msg.topic}: {payload}")
+            from_cloud = (client is self.cloud_mqtt_client)
+            logger.info(f"Comando recibido en {msg.topic} ({'Nube' if from_cloud else 'Local'}): {payload}")
             if payload in ("GET_HISTORY", "GET_STATS"):
                 if payload == "GET_HISTORY":
-                    self._publish_24h_history()
-                self._publish_energy_stats()
+                    self._publish_24h_history(include_cloud=from_cloud)
+                self._publish_energy_stats(include_cloud=from_cloud)
             elif payload.startswith("SET_THRESHOLD:"):
                 new_val = float(payload.split(":", 1)[1])
                 new_val = max(5.0, min(95.0, new_val))
@@ -1284,7 +1288,7 @@ class SolarBackendService:
         )
         logger.info(f"Historial de 24h publicado en {self.topic_history} ({len(history_points)} puntos)")
 
-    def _publish_energy_stats(self, quiet: bool = False) -> None:
+    def _publish_energy_stats(self, quiet: bool = False, include_cloud: bool = True) -> None:
         today_cloud = self._get_today_cloud_summary()
         stats = self.db.get_energy_stats(
             tariff_cop=self.tariff_cop,
@@ -1295,7 +1299,13 @@ class SolarBackendService:
             cloud_start_time=str(today_cloud.get("solar_start_time", "")),
         )
         payload = json.dumps(stats)
-        self._publish_all(self.topic_stats, payload, qos=1, retain=True)
+        self._publish_all(
+            self.topic_stats,
+            payload,
+            qos=1,
+            retain=True,
+            include_cloud=include_cloud,
+        )
         if not quiet:
             logger.info(
                 f"Estadísticas publicadas en {self.topic_stats}: "
@@ -1423,11 +1433,33 @@ class SolarBackendService:
         while self.running:
             loop_start = time.time()
             try:
+                now = time.time()
                 telemetry = self.reader.read_telemetry()
                 payload_str = json.dumps(asdict(telemetry))
 
+                # Red local: cada 1s para latencia cero.
+                # Nube EMQX: cada 5s (o inmediato si es crítico o cambia SOC >= 0.5%) para no agotar 1 GB/mes.
+                soc_changed = (
+                    self._last_cloud_soc is not None
+                    and abs(telemetry.battery_soc - self._last_cloud_soc) >= 0.5
+                )
+                push_cloud_telemetry = (
+                    (now - self._last_cloud_telemetry_time) >= 5.0
+                    or telemetry.is_critical
+                    or soc_changed
+                )
+                if push_cloud_telemetry:
+                    self._last_cloud_telemetry_time = now
+                    self._last_cloud_soc = telemetry.battery_soc
+
                 # Publicar lectura en tiempo real (QoS 1 y retain=True para estado inmediato)
-                self._publish_all(self.topic_telemetry, payload_str, qos=1, retain=True)
+                self._publish_all(
+                    self.topic_telemetry,
+                    payload_str,
+                    qos=1,
+                    retain=True,
+                    include_cloud=push_cloud_telemetry,
+                )
 
                 # Verificar si la batería bajó del umbral configurado
                 self.alert_manager.check_and_trigger(
@@ -1438,7 +1470,6 @@ class SolarBackendService:
                 )
 
                 # Integrar energía en vivo segundo a segundo entre guardados de BD
-                now = time.time()
                 dt_h = max(0.0, min(15.0, now - self._last_telemetry_integrate_time)) / 3600.0
                 self._last_telemetry_integrate_time = now
                 self._live_extra_pv_kwh += (telemetry.pv_power_w * dt_h) / 1000.0
@@ -1451,17 +1482,23 @@ class SolarBackendService:
                     self._live_extra_pv_kwh = 0.0
                     self._live_extra_load_kwh = 0.0
 
-                # Publicar estadísticas en vivo cada 5 segundos
+                # Publicar estadísticas en vivo cada 5s en local y cada 60s en la nube
                 if (now - self._last_stats_publish_time) >= 5.0:
-                    self._publish_energy_stats(quiet=True)
+                    push_cloud_stats = (now - self._last_cloud_stats_time) >= 60.0
+                    if push_cloud_stats:
+                        self._last_cloud_stats_time = now
+                    self._publish_energy_stats(
+                        quiet=True,
+                        include_cloud=push_cloud_stats,
+                    )
                     self._last_stats_publish_time = now
 
                 if (now - self._last_history_publish_time) >= 60.0:
-                    push_cloud_history = (now - self._last_cloud_history_publish_time) >= 300.0
+                    push_cloud_history = (now - self._last_cloud_history_publish_time) >= 900.0
                     self._publish_24h_history(include_cloud=push_cloud_history)
                     if push_cloud_history:
                         self._last_cloud_history_publish_time = now
-                    self._publish_energy_stats(quiet=False)
+                    self._publish_energy_stats(quiet=False, include_cloud=push_cloud_history)
                     self._check_weekly_report_schedule()
                     self._last_history_publish_time = now
 
