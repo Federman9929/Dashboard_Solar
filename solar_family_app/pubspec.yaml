@@ -1,7 +1,7 @@
 name: solar_family_monitor
 description: Aplicación familiar multiplataforma (Flutter) para monitoreo solar local en tiempo real vía MQTT con alertas críticas y gráficas interactivas.
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.1.0+2
 
 environment:
   sdk: '>=3.2.0 <4.0.0'

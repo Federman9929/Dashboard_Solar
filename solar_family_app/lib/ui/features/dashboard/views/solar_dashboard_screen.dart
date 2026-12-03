@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:solar_family_monitor/data/services/app_update_service.dart';
 import 'package:solar_family_monitor/data/services/background_solar_worker.dart';
 import 'package:solar_family_monitor/data/services/mqtt_solar_service.dart';
 import 'package:solar_family_monitor/domain/models/battery_alert_mode.dart';
@@ -9,10 +12,29 @@ import 'package:solar_family_monitor/ui/features/dashboard/view_models/solar_das
 import 'widgets/interactive_solar_chart.dart';
 import 'widgets/solar_reports_view.dart';
 
-class SolarDashboardScreen extends StatelessWidget {
+class SolarDashboardScreen extends StatefulWidget {
   const SolarDashboardScreen({super.key, required this.viewModel});
 
   final SolarDashboardViewModel viewModel;
+
+  @override
+  State<SolarDashboardScreen> createState() => _SolarDashboardScreenState();
+}
+
+class _SolarDashboardScreenState extends State<SolarDashboardScreen> {
+  SolarDashboardViewModel get viewModel => widget.viewModel;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      Timer(const Duration(seconds: 3), () {
+        if (mounted) {
+          unawaited(AppUpdateService.checkAndInstallUpdate(context));
+        }
+      });
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1378,6 +1400,7 @@ class _BackgroundAlertReliabilityPanelState
     extends State<_BackgroundAlertReliabilityPanel> {
   bool? _ignoringBatteryOpt;
   String _lastCheckText = 'Sin registros aún';
+  String _installedVersion = 'v1.1.0';
   String? _testNotice;
 
   @override
@@ -1389,6 +1412,7 @@ class _BackgroundAlertReliabilityPanelState
   Future<void> _loadStatus() async {
     final ignoring =
         await BackgroundSolarMonitor.isIgnoringBatteryOptimizations();
+    final versionInfo = await AppUpdateService.getInstalledVersion();
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
     final ms = prefs.getInt(BackgroundSolarMonitor.prefBgLastCheckMs);
@@ -1406,6 +1430,7 @@ class _BackgroundAlertReliabilityPanelState
     if (!mounted) return;
     setState(() {
       _ignoringBatteryOpt = ignoring;
+      _installedVersion = 'v${versionInfo.versionName}';
       _lastCheckText = formatted;
     });
   }
@@ -1508,6 +1533,32 @@ class _BackgroundAlertReliabilityPanelState
               ),
             ),
           ],
+          const Divider(color: Colors.white12, height: 18),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Versión instalada: $_installedVersion',
+                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                ),
+              ),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xFF00E676),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: () =>
+                    AppUpdateService.checkAndInstallUpdate(context, manual: true),
+                icon: const Icon(Icons.system_update_rounded, size: 15),
+                label: const Text(
+                  'Buscar actualización',
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );

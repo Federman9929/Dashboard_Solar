@@ -25,10 +25,12 @@ class NotificationAndAlertService {
 
   static const int _ongoingNotificationId = 1001;
   static const int _weeklyReportNotificationId = 2020;
+  static const int _appUpdateNotificationId = 3030;
   static const int _criticalAlertNotificationId = 9999;
 
   static const String _ongoingChannelId = 'solar_ongoing_status_channel';
   static const String _weeklyReportChannelId = 'solar_weekly_report_channel';
+  static const String _appUpdateChannelId = 'solar_app_update_channel';
   static const String _simpleNoticeChannelId = 'solar_battery_notice_channel_v2';
   static const String _immediateAlarmChannelId = 'solar_battery_alarm_channel_v3';
 
@@ -369,6 +371,41 @@ class NotificationAndAlertService {
       _weeklyReportNotificationId,
       '📊 Reporte Semanal Solar (Domingo 8 PM)',
       'Ahorro semanal: \$$savingsInt COP • Consumo: ${loadKwh.toStringAsFixed(1)} kWh • Solar: ${pvKwh.toStringAsFixed(1)} kWh. Toca para ver o compartir PDF.',
+      NotificationDetails(android: androidDetails, iOS: iosDetails),
+    );
+  }
+
+  /// Notifica cuando existe una nueva versión familiar lista para descarga automática.
+  Future<void> showAppUpdateAvailableNotification({
+    required String versionName,
+    String releaseNotes = '',
+    bool requestPermissions = false,
+  }) async {
+    if (!_isInitialized) {
+      await initialize(requestPermissions: requestPermissions);
+    }
+    final androidDetails = AndroidNotificationDetails(
+      _appUpdateChannelId,
+      'Actualizaciones de la App',
+      channelDescription: 'Avisa cuando hay una nueva versión familiar disponible',
+      importance: Importance.defaultImportance,
+      priority: Priority.defaultPriority,
+      color: const Color(0xFF00E676),
+    );
+    const iosDetails = DarwinNotificationDetails(
+      presentAlert: true,
+      presentBadge: true,
+      presentSound: true,
+    );
+
+    final body = releaseNotes.isNotEmpty
+        ? '$releaseNotes Toca para descargar e instalar automáticamente.'
+        : 'Toca para descargar e instalar Monitor Solar v$versionName automáticamente.';
+
+    await _notificationsPlugin.show(
+      _appUpdateNotificationId,
+      '✨ Nueva versión v$versionName disponible',
+      body,
       NotificationDetails(android: androidDetails, iOS: iosDetails),
     );
   }

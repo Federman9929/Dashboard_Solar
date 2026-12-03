@@ -13,6 +13,7 @@ import 'package:workmanager/workmanager.dart';
 import '../../domain/models/battery_alert_mode.dart';
 import '../../domain/models/solar_energy_stats.dart';
 import '../../domain/models/solar_reading.dart';
+import 'app_update_service.dart';
 import 'mqtt_solar_service.dart';
 import 'notification_alert_service.dart';
 import 'solar_home_widget_service.dart';
@@ -268,6 +269,19 @@ class BackgroundSolarMonitor {
         threshold: threshold,
         force: true,
       );
+
+      // Revisión silenciosa (máx. c/12h) para avisar si hay una actualización familiar lista
+      try {
+        final pendingUpdate =
+            await AppUpdateService.checkBackgroundUpdateNotificationEligible();
+        if (pendingUpdate != null) {
+          await notificationService.showAppUpdateAvailableNotification(
+            versionName: pendingUpdate.versionName,
+            releaseNotes: pendingUpdate.releaseNotes,
+            requestPermissions: false,
+          );
+        }
+      } catch (_) {}
 
       final ageMs = (nowMs - reading.epochMs).abs();
       if (ageMs > const Duration(minutes: 25).inMilliseconds) {

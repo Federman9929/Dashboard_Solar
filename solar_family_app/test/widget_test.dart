@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:solar_family_monitor/data/services/app_update_service.dart';
 import 'package:solar_family_monitor/data/services/background_solar_worker.dart';
 import 'package:solar_family_monitor/data/services/mqtt_solar_service.dart';
 import 'package:solar_family_monitor/data/services/solar_pdf_report_service.dart';
@@ -427,5 +428,26 @@ void main() {
     );
     expect(pdfBytes.length, greaterThan(1500));
     expect(String.fromCharCodes(pdfBytes.take(4)), '%PDF');
+  });
+
+  test('AppUpdateService detects newer release versions accurately', () {
+    final release = AppUpdateRelease.fromJson({
+      'version_code': 5,
+      'version_name': '1.2.0',
+      'apk_url':
+          'https://raw.githubusercontent.com/Federman9929/Dashboard_Solar/main/Monitor_Solar_Familiar.apk',
+      'release_notes': 'Mejoras',
+    });
+
+    expect(AppUpdateService.isUpdateAvailable(release, 4), isTrue);
+    expect(AppUpdateService.isUpdateAvailable(release, 5), isFalse);
+    expect(AppUpdateService.isUpdateAvailable(release, 6), isFalse);
+
+    const invalidUrlRelease = AppUpdateRelease(
+      versionCode: 99,
+      versionName: '9.9.0',
+      apkUrl: '',
+    );
+    expect(AppUpdateService.isUpdateAvailable(invalidUrlRelease, 1), isFalse);
   });
 }
