@@ -73,6 +73,8 @@ class SolarPdfReportService {
       _ => stats.month,
     };
     final double savingsCop = periodStat.loadEnergyKwh * stats.tariffCop;
+    final double surplusKwh = periodStat.effectiveSurplusKwh;
+    final double surplusCop = surplusKwh * stats.tariffCop;
     final String generatedStr =
         DateFormat('dd/MM/yyyy HH:mm').format(DateTime.now());
 
@@ -123,6 +125,8 @@ class SolarPdfReportService {
           pw.SizedBox(height: 14),
           _buildKpiRow(
             savingsCop: savingsCop,
+            surplusKwh: surplusKwh,
+            surplusCop: surplusCop,
             loadKwh: periodStat.loadEnergyKwh,
             pvKwh: periodStat.pvEnergyKwh,
             coveragePct: periodStat.solarCoveragePercent,
@@ -238,6 +242,8 @@ class SolarPdfReportService {
 
   static pw.Widget _buildKpiRow({
     required double savingsCop,
+    required double surplusKwh,
+    required double surplusCop,
     required double loadKwh,
     required double pvKwh,
     required double coveragePct,
@@ -247,42 +253,46 @@ class SolarPdfReportService {
     final battText = currentReading != null
         ? '${currentReading.batterySoc.toStringAsFixed(1)}% (${currentReading.batteryVoltage.toStringAsFixed(1)}V)'
         : '--';
-    return pw.Row(
+    return pw.Column(
       children: [
-        pw.Expanded(
-          child: _buildKpiCard(
-            title: 'AHORRO ECONÓMICO',
-            value: _fmtCop(savingsCop),
-            subtitle: 'Sobre consumo atendido',
-            accentHex: '#059669',
-          ),
-        ),
-        pw.SizedBox(width: 8),
-        pw.Expanded(
-          child: _buildKpiCard(
-            title: 'CONSUMO CASA',
-            value: '${loadKwh.toStringAsFixed(2)} kWh',
-            subtitle: 'Cobertura: ${coveragePct.toStringAsFixed(0)}%',
-            accentHex: '#0284C7',
-          ),
-        ),
-        pw.SizedBox(width: 8),
-        pw.Expanded(
-          child: _buildKpiCard(
-            title: 'GENERACIÓN SOLAR',
-            value: '${pvKwh.toStringAsFixed(2)} kWh',
-            subtitle: 'Energía producida PV',
-            accentHex: '#D97706',
-          ),
-        ),
-        pw.SizedBox(width: 8),
-        pw.Expanded(
-          child: _buildKpiCard(
-            title: 'BATERÍA ACTUAL',
-            value: battText,
-            subtitle: autonomyText,
-            accentHex: '#4F46E5',
-          ),
+        pw.Row(
+          children: [
+            pw.Expanded(
+              child: _buildKpiCard(
+                title: 'AHORRO REAL',
+                value: _fmtCop(savingsCop),
+                subtitle: 'Consumo: ${loadKwh.toStringAsFixed(2)} kWh',
+                accentHex: '#059669',
+              ),
+            ),
+            pw.SizedBox(width: 8),
+            pw.Expanded(
+              child: _buildKpiCard(
+                title: 'EXCEDENTE SIN EXPORTAR',
+                value: _fmtCop(surplusCop),
+                subtitle: '${surplusKwh.toStringAsFixed(2)} kWh (potencial 220V)',
+                accentHex: '#D97706',
+              ),
+            ),
+            pw.SizedBox(width: 8),
+            pw.Expanded(
+              child: _buildKpiCard(
+                title: 'SOLAR / COBERTURA',
+                value: '${pvKwh.toStringAsFixed(2)} kWh',
+                subtitle: 'Cobertura: ${coveragePct.toStringAsFixed(0)}%',
+                accentHex: '#0284C7',
+              ),
+            ),
+            pw.SizedBox(width: 8),
+            pw.Expanded(
+              child: _buildKpiCard(
+                title: 'BATERÍA ACTUAL',
+                value: battText,
+                subtitle: autonomyText,
+                accentHex: '#4F46E5',
+              ),
+            ),
+          ],
         ),
       ],
     );
@@ -807,6 +817,7 @@ class SolarPdfReportService {
       '-',
       dayTotal.pvEnergyKwh.toStringAsFixed(2),
       dayTotal.loadEnergyKwh.toStringAsFixed(2),
+      '${dayTotal.effectiveSurplusKwh.toStringAsFixed(2)} (${_fmtCop(dayTotal.effectiveSurplusKwh * tariffCop)})',
       _fmtCop(dayTotal.loadEnergyKwh * tariffCop),
     ]);
 
@@ -818,16 +829,17 @@ class SolarPdfReportService {
         'SOC',
         'Solar (kWh)',
         'Casa (kWh)',
-        'Ahorro COP',
+        'Excedente',
+        'Ahorro Real',
       ],
       data: rows,
       headerStyle: pw.TextStyle(
-        fontSize: 8.5,
+        fontSize: 8,
         fontWeight: pw.FontWeight.bold,
         color: PdfColors.white,
       ),
       headerDecoration: pw.BoxDecoration(color: PdfColor.fromHex('#0F172A')),
-      cellStyle: const pw.TextStyle(fontSize: 8),
+      cellStyle: const pw.TextStyle(fontSize: 7.5),
       oddRowDecoration: pw.BoxDecoration(color: PdfColor.fromHex('#F8FAFC')),
       border: pw.TableBorder.all(color: PdfColor.fromHex('#CBD5E1'), width: 0.5),
       cellAlignment: pw.Alignment.center,
@@ -846,9 +858,10 @@ class SolarPdfReportService {
             d.solarStartTime.isEmpty ? '-' : d.solarStartTime,
             d.pvEnergyKwh.toStringAsFixed(2),
             d.loadEnergyKwh.toStringAsFixed(2),
-            '${d.solarCoveragePercent.toStringAsFixed(0)}%',
+            d.effectiveSurplusKwh.toStringAsFixed(2),
             '${d.minSoc.toStringAsFixed(0)}-${d.maxSoc.toStringAsFixed(0)}%',
             _fmtCop(d.loadEnergyKwh * tariffCop),
+            _fmtCop(d.effectiveSurplusKwh * tariffCop),
           ],
         )
         .toList();
@@ -858,29 +871,31 @@ class SolarPdfReportService {
       '-',
       totalStat.pvEnergyKwh.toStringAsFixed(2),
       totalStat.loadEnergyKwh.toStringAsFixed(2),
-      '${totalStat.solarCoveragePercent.toStringAsFixed(0)}%',
+      totalStat.effectiveSurplusKwh.toStringAsFixed(2),
       '-',
       _fmtCop(totalStat.loadEnergyKwh * tariffCop),
+      _fmtCop(totalStat.effectiveSurplusKwh * tariffCop),
     ]);
 
     return pw.TableHelper.fromTextArray(
       headers: [
         'Fecha',
         'Inicio',
-        'Solar (kWh)',
-        'Casa (kWh)',
-        'Cob. %',
-        'SOC Mín-Máx',
-        'Ahorro COP',
+        'Solar',
+        'Casa',
+        'Exced.',
+        'SOC',
+        'Ahorro Real',
+        'Potencial 220V',
       ],
       data: rows,
       headerStyle: pw.TextStyle(
-        fontSize: 8.5,
+        fontSize: 8,
         fontWeight: pw.FontWeight.bold,
         color: PdfColors.white,
       ),
       headerDecoration: pw.BoxDecoration(color: PdfColor.fromHex('#0F172A')),
-      cellStyle: const pw.TextStyle(fontSize: 8),
+      cellStyle: const pw.TextStyle(fontSize: 7.5),
       oddRowDecoration: pw.BoxDecoration(color: PdfColor.fromHex('#F8FAFC')),
       border: pw.TableBorder.all(color: PdfColor.fromHex('#CBD5E1'), width: 0.5),
       cellAlignment: pw.Alignment.center,

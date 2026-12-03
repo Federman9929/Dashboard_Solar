@@ -286,4 +286,64 @@ void main() {
     expect(weekBytes.length, greaterThan(1500));
     expect(String.fromCharCodes(weekBytes.take(4)), '%PDF');
   });
+
+  test('SolarEnergyStatsBundle calculates surplus energy and potential COP earnings', () {
+    final bundle = SolarEnergyStatsBundle.fromJson({
+      'tariff_cop': 850.0,
+      'day': {
+        'pv_energy_kwh': 10.8,
+        'load_energy_kwh': 6.4,
+        'savings_cop': 5440.0,
+        'solar_coverage_percent': 100.0,
+      },
+      'week': {
+        'pv_energy_kwh': 65.6,
+        'load_energy_kwh': 51.0,
+        'savings_cop': 43350.0,
+        'surplus_energy_kwh': 14.6,
+        'surplus_value_cop': 12410.0,
+        'solar_coverage_percent': 100.0,
+      },
+      'month': {
+        'pv_energy_kwh': 170.0,
+        'load_energy_kwh': 180.0,
+        'savings_cop': 153000.0,
+        'solar_coverage_percent': 94.4,
+      },
+      'daily_breakdown': [
+        {
+          'date_str': '2026-12-03',
+          'pv_energy_kwh': 10.8,
+          'load_energy_kwh': 6.4,
+          'min_soc': 16.0,
+          'max_soc': 100.0,
+          'solar_coverage_percent': 100.0,
+          'savings_cop': 5440.0,
+        },
+      ],
+    });
+
+    // Day falls back cleanly to max(0, pv - load) = 4.4 kWh
+    expect(bundle.day.effectiveSurplusKwh, closeTo(4.4, 0.001));
+    expect(bundle.day.surplusValueWithTariff(850.0), closeTo(3740.0, 0.1));
+    expect(bundle.week.effectiveSurplusKwh, closeTo(14.6, 0.001));
+    // Deficit day/month clamps surplus to 0.0
+    expect(bundle.month.effectiveSurplusKwh, 0.0);
+
+    // Live delta updates real savings and surplus in real time
+    final updated = bundle.addLiveDelta(
+      deltaPvKwh: 0.6,
+      deltaLoadKwh: 0.2,
+      tariffCop: 900.0,
+    );
+    expect(updated.day.loadEnergyKwh, closeTo(6.6, 0.001));
+    expect(updated.day.savingsCop, closeTo(5940.0, 0.1));
+    expect(updated.day.effectiveSurplusKwh, closeTo(4.8, 0.001));
+    expect(updated.day.surplusValueWithTariff(900.0), closeTo(4320.0, 0.1));
+
+    // Tariff change recalculates both real savings and potential surplus earnings
+    final retariffed = updated.withTariff(1000.0);
+    expect(retariffed.day.savingsCop, closeTo(6600.0, 0.1));
+    expect(retariffed.day.surplusValueWithTariff(1000.0), closeTo(4800.0, 0.1));
+  });
 }

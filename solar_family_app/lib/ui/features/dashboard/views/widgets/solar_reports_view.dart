@@ -62,6 +62,8 @@ class _SolarReportsViewState extends State<SolarReportsView> {
     final String periodName = _periods[periodIndex];
     final periodStat = _periodStatsFor(periodIndex, stats);
     final double savingsCop = periodStat.loadEnergyKwh * tariff;
+    final double surplusKwh = periodStat.effectiveSurplusKwh;
+    final double surplusCop = surplusKwh * tariff;
 
     final now = DateTime.now();
     final nowStr =
@@ -81,8 +83,9 @@ Periodo: $periodName • $nowStr
 --------------------------------------
 ${startLine}🏠 Consumo casa atendido: ${periodStat.loadEnergyKwh.toStringAsFixed(2)} kWh
 🌞 Energía solar producida: ${periodStat.pvEnergyKwh.toStringAsFixed(2)} kWh
-💰 Ahorro económico: ${_formatCop(savingsCop)}
-⚡ Tarifa aplicada: \$${tariff.toStringAsFixed(0)} COP/kWh
+💰 Ahorro real (consumo): ${_formatCop(savingsCop)}
+⚡ Excedente no exportado: ${surplusKwh.toStringAsFixed(2)} kWh (~${_formatCop(surplusCop)})
+💵 Tarifa aplicada: \$${tariff.toStringAsFixed(0)} COP/kWh
 🌿 Cobertura solar: ${periodStat.solarCoveragePercent.toStringAsFixed(1)}%
 ${batteryLine}⏳ Autonomía: $autonomy
 --------------------------------------
@@ -180,9 +183,17 @@ Monitor Solar Familiar''';
 
     final activePeriodStat = _periodStatsFor(_selectedPeriodIndex, stats);
     final double activeSavingsCop = activePeriodStat.loadEnergyKwh * tariff;
+    final double activeSurplusKwh = activePeriodStat.effectiveSurplusKwh;
+    final double activeSurplusCop = activeSurplusKwh * tariff;
+    final double liveSurplusW = reading != null
+        ? (reading.pvPowerW - reading.loadPowerW).clamp(0.0, 99999.0)
+        : 0.0;
     final reportPreviewStat = _periodStatsFor(_reportExportPeriodIndex, stats);
     final double reportPreviewSavingsCop =
         reportPreviewStat.loadEnergyKwh * tariff;
+    final double reportPreviewSurplusKwh =
+        reportPreviewStat.effectiveSurplusKwh;
+    final double reportPreviewSurplusCop = reportPreviewSurplusKwh * tariff;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -301,45 +312,19 @@ Monitor Solar Familiar''';
               const SizedBox(height: 10),
 
               // Selector de Periodo (Día / Semana / Mes)
-              Container(
-                decoration: BoxDecoration(
-                  color: Colors.black26,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                padding: const EdgeInsets.all(3),
-                child: Row(
-                  children: List.generate(_periods.length, (idx) {
-                    final isSel = _selectedPeriodIndex == idx;
-                    return Expanded(
-                      child: GestureDetector(
-                        onTap: () => setState(() => _selectedPeriodIndex = idx),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 160),
-                          padding: const EdgeInsets.symmetric(vertical: 6),
-                          decoration: BoxDecoration(
-                            color: isSel
-                                ? const Color(0xFF00E676)
-                                : Colors.transparent,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          alignment: Alignment.center,
-                          child: Text(
-                            _periods[idx],
-                            style: TextStyle(
-                              color: isSel ? Colors.black : Colors.white70,
-                              fontWeight:
-                                  isSel ? FontWeight.w800 : FontWeight.w600,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  }),
-                ),
-              ),
+              _buildPeriodSelector(const Color(0xFF00E676)),
 
               const SizedBox(height: 14),
+
+              const Text(
+                '1. Ahorro real (consumo solar y batería)',
+                style: TextStyle(
+                  color: Colors.white60,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 2),
 
               // Valor del Ahorro en COP en tiempo real
               Row(
@@ -406,13 +391,173 @@ Monitor Solar Familiar''';
                     ),
                 ],
               ),
+              const SizedBox(height: 10),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFB300).withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: const Color(0xFFFFB300).withValues(alpha: 0.22),
+                  ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Flexible(
+                      child: Text(
+                        '2. Potencial no exportado:',
+                        style: TextStyle(
+                          color: Colors.white70,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '${activeSurplusKwh.toStringAsFixed(2)} kWh • ${_formatCop(activeSurplusCop)}',
+                      style: const TextStyle(
+                        color: Color(0xFFFFB300),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
 
         const SizedBox(height: 14),
 
-        // 3. Generador y Exportador de Informes
+        // 3. Tarjeta de Excedentes No Exportados (potencial bidireccional 220V)
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFF161F30),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: const Color(0xFFFFB300).withValues(alpha: 0.35),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Row(
+                    children: [
+                      Icon(
+                        Icons.bolt_rounded,
+                        color: Color(0xFFFFB300),
+                        size: 20,
+                      ),
+                      SizedBox(width: 8),
+                      Text(
+                        'EXCEDENTE NO EXPORTADO',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFB300).withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: const Text(
+                      'Sin red 220V',
+                      style: TextStyle(
+                        color: Color(0xFFFFB300),
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              _buildPeriodSelector(const Color(0xFFFFB300)),
+              const SizedBox(height: 14),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    child: Text(
+                      _formatCop(activeSurplusCop),
+                      style: const TextStyle(
+                        color: Color(0xFFFFB300),
+                        fontSize: 25,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                  if (liveSurplusW > 5)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFB300).withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        '+${liveSurplusW.toStringAsFixed(0)}W sobrando',
+                        style: const TextStyle(
+                          color: Color(0xFFFFB300),
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 12,
+                runSpacing: 4,
+                children: [
+                  Text(
+                    'Excedente: ${activeSurplusKwh.toStringAsFixed(2)} kWh',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  Text(
+                    'Tarifa ref: \$${tariff.toStringAsFixed(0)} / kWh',
+                    style: const TextStyle(
+                      color: Colors.white54,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Valor estimado si se inyectara a red pública con registro bidireccional 220V.',
+                style: TextStyle(
+                  color: Colors.white54,
+                  fontSize: 11,
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        const SizedBox(height: 14),
+
+        // 4. Generador y Exportador de Informes
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
@@ -499,9 +644,14 @@ Monitor Solar Familiar''';
                       const Color(0xFFFFB300),
                     ),
                     _buildPreviewRow(
-                      'Ahorro acumulado',
+                      'Ahorro real',
                       _formatCop(reportPreviewSavingsCop),
                       const Color(0xFF00E676),
+                    ),
+                    _buildPreviewRow(
+                      'Excedente sin exportar',
+                      '${reportPreviewSurplusKwh.toStringAsFixed(2)} kWh • ${_formatCop(reportPreviewSurplusCop)}',
+                      const Color(0xFFFFB300),
                     ),
                     _buildPreviewRow(
                       'Cobertura solar',
@@ -590,6 +740,43 @@ Monitor Solar Familiar''';
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildPeriodSelector(Color activeColor) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.black26,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      padding: const EdgeInsets.all(3),
+      child: Row(
+        children: List.generate(_periods.length, (idx) {
+          final isSel = _selectedPeriodIndex == idx;
+          return Expanded(
+            child: GestureDetector(
+              onTap: () => setState(() => _selectedPeriodIndex = idx),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                decoration: BoxDecoration(
+                  color: isSel ? activeColor : Colors.transparent,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  _periods[idx],
+                  style: TextStyle(
+                    color: isSel ? Colors.black : Colors.white70,
+                    fontWeight: isSel ? FontWeight.w800 : FontWeight.w600,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+            ),
+          );
+        }),
+      ),
     );
   }
 

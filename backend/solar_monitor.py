@@ -367,6 +367,8 @@ class LocalHistoryDB:
 
         # El ahorro económico diario se calcula sobre la energía acumulada consumida por la casa en solar
         savings_cop = round(total_load_kwh * tariff_cop, 0)
+        surplus_kwh = round(max(0.0, total_pv_kwh - total_load_kwh), 3)
+        surplus_value_cop = round(surplus_kwh * tariff_cop, 0)
         cov_pct = round(min(100.0, (total_pv_kwh / max(0.01, total_load_kwh)) * 100.0), 1) if total_load_kwh > 0 else (100.0 if total_pv_kwh > 0 else 0.0)
         now_ms = int(time.time() * 1000)
 
@@ -395,6 +397,8 @@ class LocalHistoryDB:
             "pv_energy_kwh": total_pv_kwh,
             "load_energy_kwh": total_load_kwh,
             "savings_cop": savings_cop,
+            "surplus_energy_kwh": surplus_kwh,
+            "surplus_value_cop": surplus_value_cop,
             "solar_coverage_percent": cov_pct,
             "solar_start_time": first_load_time,
         }
@@ -460,12 +464,16 @@ class LocalHistoryDB:
         load_week = round(float(cur_week[1] or 0.0), 3)
         cov_week = round(min(100.0, (pv_week / max(0.01, load_week)) * 100.0), 1) if load_week > 0 else 100.0
         sav_week = round(load_week * tariff_cop, 0)
+        surplus_week = round(max(0.0, pv_week - load_week), 3)
+        surplus_val_week = round(surplus_week * tariff_cop, 0)
 
         # Mes
         pv_month = round(float(cur_month[0] or 0.0), 3)
         load_month = round(float(cur_month[1] or 0.0), 3)
         cov_month = round(min(100.0, (pv_month / max(0.01, load_month)) * 100.0), 1) if load_month > 0 else 100.0
         sav_month = round(load_month * tariff_cop, 0)
+        surplus_month = round(max(0.0, pv_month - load_month), 3)
+        surplus_val_month = round(surplus_month * tariff_cop, 0)
 
         daily_breakdown = [
             {
@@ -476,6 +484,8 @@ class LocalHistoryDB:
                 "max_soc": round(float(r[4] or 100.0), 1),
                 "solar_coverage_percent": round(float(r[5] or 100.0), 1),
                 "savings_cop": round(float(r[2] or 0.0) * tariff_cop, 0),
+                "surplus_energy_kwh": round(max(0.0, float(r[1] or 0.0) - float(r[2] or 0.0)), 3),
+                "surplus_value_cop": round(max(0.0, float(r[1] or 0.0) - float(r[2] or 0.0)) * tariff_cop, 0),
                 "solar_start_time": str(r[6] or ""),
             }
             for r in reversed(daily_rows)
@@ -488,6 +498,8 @@ class LocalHistoryDB:
                 "pv_energy_kwh": pv_week,
                 "load_energy_kwh": load_week,
                 "savings_cop": sav_week,
+                "surplus_energy_kwh": surplus_week,
+                "surplus_value_cop": surplus_val_week,
                 "solar_coverage_percent": cov_week,
                 "solar_start_time": "",
             },
@@ -495,6 +507,8 @@ class LocalHistoryDB:
                 "pv_energy_kwh": pv_month,
                 "load_energy_kwh": load_month,
                 "savings_cop": sav_month,
+                "surplus_energy_kwh": surplus_month,
+                "surplus_value_cop": surplus_val_month,
                 "solar_coverage_percent": cov_month,
                 "solar_start_time": "",
             },

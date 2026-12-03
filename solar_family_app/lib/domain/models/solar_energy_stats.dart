@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 /// Estadísticas de generación y ahorro de energía acumuladas (Día, Semana, Mes).
 class SolarEnergyPeriodStats {
   const SolarEnergyPeriodStats({
@@ -6,6 +8,8 @@ class SolarEnergyPeriodStats {
     required this.loadEnergyKwh,
     required this.savingsCop,
     required this.solarCoveragePercent,
+    this.surplusEnergyKwh,
+    this.surplusValueCop,
     this.solarStartTime = '',
   });
 
@@ -14,7 +18,17 @@ class SolarEnergyPeriodStats {
   final double loadEnergyKwh;
   final double savingsCop;
   final double solarCoveragePercent;
+  final double? surplusEnergyKwh;
+  final double? surplusValueCop;
   final String solarStartTime;
+
+  /// Energía solar generada por encima del consumo atendido (no exportada a red).
+  double get effectiveSurplusKwh =>
+      surplusEnergyKwh ?? math.max(0.0, pvEnergyKwh - loadEnergyKwh);
+
+  /// Valor potencial en COP que habría representado exportar ese excedente.
+  double surplusValueWithTariff(double tariffCop) =>
+      effectiveSurplusKwh * tariffCop;
 
   factory SolarEnergyPeriodStats.empty(String label) => SolarEnergyPeriodStats(
         periodLabel: label,
@@ -22,17 +36,25 @@ class SolarEnergyPeriodStats {
         loadEnergyKwh: 0.0,
         savingsCop: 0.0,
         solarCoveragePercent: 100.0,
+        surplusEnergyKwh: 0.0,
+        surplusValueCop: 0.0,
         solarStartTime: '',
       );
 
   factory SolarEnergyPeriodStats.fromJson(Map<String, dynamic> json, String label) {
+    final pv = (json['pv_energy_kwh'] as num?)?.toDouble() ?? 0.0;
+    final load = (json['load_energy_kwh'] as num?)?.toDouble() ?? 0.0;
+    final surplus = (json['surplus_energy_kwh'] as num?)?.toDouble() ??
+        math.max(0.0, pv - load);
     return SolarEnergyPeriodStats(
       periodLabel: label,
-      pvEnergyKwh: (json['pv_energy_kwh'] as num?)?.toDouble() ?? 0.0,
-      loadEnergyKwh: (json['load_energy_kwh'] as num?)?.toDouble() ?? 0.0,
+      pvEnergyKwh: pv,
+      loadEnergyKwh: load,
       savingsCop: (json['savings_cop'] as num?)?.toDouble() ?? 0.0,
       solarCoveragePercent:
           (json['solar_coverage_percent'] as num?)?.toDouble() ?? 100.0,
+      surplusEnergyKwh: surplus,
+      surplusValueCop: (json['surplus_value_cop'] as num?)?.toDouble(),
       solarStartTime: (json['solar_start_time'] as String?) ?? '',
     );
   }
@@ -41,20 +63,26 @@ class SolarEnergyPeriodStats {
         'pv_energy_kwh': pvEnergyKwh,
         'load_energy_kwh': loadEnergyKwh,
         'savings_cop': savingsCop,
+        'surplus_energy_kwh': effectiveSurplusKwh,
+        if (surplusValueCop != null) 'surplus_value_cop': surplusValueCop,
         'solar_coverage_percent': solarCoveragePercent,
         'solar_start_time': solarStartTime,
       };
 
   /// Recalcula el ahorro en pesos (COP) estrictamente en base a la energía
-  /// acumulada consumida por la casa (`loadEnergyKwh`) * tarifa $/kWh.
+  /// acumulada consumida por la casa (`loadEnergyKwh`) * tarifa $/kWh,
+  /// así como el ingreso potencial por excedentes no exportados.
   SolarEnergyPeriodStats withTariff(double tariffCop) {
     final double sav = loadEnergyKwh * tariffCop;
+    final double surplus = effectiveSurplusKwh;
     return SolarEnergyPeriodStats(
       periodLabel: periodLabel,
       pvEnergyKwh: pvEnergyKwh,
       loadEnergyKwh: loadEnergyKwh,
       savingsCop: sav,
       solarCoveragePercent: solarCoveragePercent,
+      surplusEnergyKwh: surplus,
+      surplusValueCop: surplus * tariffCop,
       solarStartTime: solarStartTime,
     );
   }
@@ -67,6 +95,7 @@ class SolarEnergyPeriodStats {
   }) {
     final newPv = pvEnergyKwh + deltaPvKwh;
     final newLoad = loadEnergyKwh + deltaLoadKwh;
+    final newSurplus = math.max(0.0, newPv - newLoad);
     final newCov = newLoad > 0.01
         ? ((newPv / newLoad) * 100.0).clamp(0.0, 100.0)
         : (newPv > 0 ? 100.0 : solarCoveragePercent);
@@ -76,6 +105,8 @@ class SolarEnergyPeriodStats {
       loadEnergyKwh: newLoad,
       savingsCop: newLoad * tariffCop,
       solarCoveragePercent: newCov,
+      surplusEnergyKwh: newSurplus,
+      surplusValueCop: newSurplus * tariffCop,
       solarStartTime: (solarStartTime.isEmpty && startTimeOverride != null)
           ? startTimeOverride
           : solarStartTime,
@@ -92,6 +123,8 @@ class SolarDailyStat {
     required this.maxSoc,
     required this.solarCoveragePercent,
     required this.savingsCop,
+    this.surplusEnergyKwh,
+    this.surplusValueCop,
     this.solarStartTime = '',
   });
 
@@ -102,18 +135,32 @@ class SolarDailyStat {
   final double maxSoc;
   final double solarCoveragePercent;
   final double savingsCop;
+  final double? surplusEnergyKwh;
+  final double? surplusValueCop;
   final String solarStartTime;
 
+  double get effectiveSurplusKwh =>
+      surplusEnergyKwh ?? math.max(0.0, pvEnergyKwh - loadEnergyKwh);
+
+  double surplusValueWithTariff(double tariffCop) =>
+      effectiveSurplusKwh * tariffCop;
+
   factory SolarDailyStat.fromJson(Map<String, dynamic> json) {
+    final pv = (json['pv_energy_kwh'] as num?)?.toDouble() ?? 0.0;
+    final load = (json['load_energy_kwh'] as num?)?.toDouble() ?? 0.0;
+    final surplus = (json['surplus_energy_kwh'] as num?)?.toDouble() ??
+        math.max(0.0, pv - load);
     return SolarDailyStat(
       dateStr: (json['date_str'] as String?) ?? '',
-      pvEnergyKwh: (json['pv_energy_kwh'] as num?)?.toDouble() ?? 0.0,
-      loadEnergyKwh: (json['load_energy_kwh'] as num?)?.toDouble() ?? 0.0,
+      pvEnergyKwh: pv,
+      loadEnergyKwh: load,
       minSoc: (json['min_soc'] as num?)?.toDouble() ?? 0.0,
       maxSoc: (json['max_soc'] as num?)?.toDouble() ?? 100.0,
       solarCoveragePercent:
           (json['solar_coverage_percent'] as num?)?.toDouble() ?? 100.0,
       savingsCop: (json['savings_cop'] as num?)?.toDouble() ?? 0.0,
+      surplusEnergyKwh: surplus,
+      surplusValueCop: (json['surplus_value_cop'] as num?)?.toDouble(),
       solarStartTime: (json['solar_start_time'] as String?) ?? '',
     );
   }
@@ -126,19 +173,26 @@ class SolarDailyStat {
         'max_soc': maxSoc,
         'solar_coverage_percent': solarCoveragePercent,
         'savings_cop': savingsCop,
+        'surplus_energy_kwh': effectiveSurplusKwh,
+        if (surplusValueCop != null) 'surplus_value_cop': surplusValueCop,
         'solar_start_time': solarStartTime,
       };
 
-  SolarDailyStat withTariff(double tariffCop) => SolarDailyStat(
-        dateStr: dateStr,
-        pvEnergyKwh: pvEnergyKwh,
-        loadEnergyKwh: loadEnergyKwh,
-        minSoc: minSoc,
-        maxSoc: maxSoc,
-        solarCoveragePercent: solarCoveragePercent,
-        savingsCop: loadEnergyKwh * tariffCop,
-        solarStartTime: solarStartTime,
-      );
+  SolarDailyStat withTariff(double tariffCop) {
+    final surplus = effectiveSurplusKwh;
+    return SolarDailyStat(
+      dateStr: dateStr,
+      pvEnergyKwh: pvEnergyKwh,
+      loadEnergyKwh: loadEnergyKwh,
+      minSoc: minSoc,
+      maxSoc: maxSoc,
+      solarCoveragePercent: solarCoveragePercent,
+      savingsCop: loadEnergyKwh * tariffCop,
+      surplusEnergyKwh: surplus,
+      surplusValueCop: surplus * tariffCop,
+      solarStartTime: solarStartTime,
+    );
+  }
 }
 
 class SolarEnergyStatsBundle {
@@ -253,6 +307,8 @@ class SolarEnergyStatsBundle {
               maxSoc: d.maxSoc,
               solarCoveragePercent: newDay.solarCoveragePercent,
               savingsCop: newDay.savingsCop,
+              surplusEnergyKwh: newDay.effectiveSurplusKwh,
+              surplusValueCop: newDay.surplusValueWithTariff(tariffCop),
               solarStartTime: newDay.solarStartTime,
             );
           }).toList(growable: false);
