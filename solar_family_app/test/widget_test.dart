@@ -346,4 +346,86 @@ void main() {
     expect(retariffed.day.savingsCop, closeTo(6600.0, 0.1));
     expect(retariffed.day.surplusValueWithTariff(1000.0), closeTo(4800.0, 0.1));
   });
+
+  test('SolarEnergyStatsBundle filters custom range and last 30 days for PDF', () async {
+    final bundle = SolarEnergyStatsBundle.fromJson({
+      'tariff_cop': 850.0,
+      'day': {
+        'pv_energy_kwh': 10.8,
+        'load_energy_kwh': 6.4,
+        'savings_cop': 5440.0,
+        'solar_coverage_percent': 100.0,
+      },
+      'week': {
+        'pv_energy_kwh': 65.6,
+        'load_energy_kwh': 51.0,
+        'savings_cop': 43350.0,
+        'solar_coverage_percent': 100.0,
+      },
+      'month': {
+        'pv_energy_kwh': 27.0,
+        'load_energy_kwh': 18.8,
+        'savings_cop': 15980.0,
+        'solar_coverage_percent': 100.0,
+      },
+      'daily_breakdown': [
+        {
+          'date_str': '2026-10-15',
+          'pv_energy_kwh': 7.0,
+          'load_energy_kwh': 5.0,
+          'min_soc': 12.0,
+          'max_soc': 95.0,
+          'solar_coverage_percent': 100.0,
+          'savings_cop': 4250.0,
+        },
+        {
+          'date_str': '2026-11-18',
+          'pv_energy_kwh': 7.5,
+          'load_energy_kwh': 5.7,
+          'min_soc': 15.0,
+          'max_soc': 98.0,
+          'solar_coverage_percent': 100.0,
+          'savings_cop': 4845.0,
+        },
+        {
+          'date_str': '2026-12-03',
+          'pv_energy_kwh': 10.8,
+          'load_energy_kwh': 6.4,
+          'min_soc': 16.0,
+          'max_soc': 100.0,
+          'solar_coverage_percent': 100.0,
+          'savings_cop': 5440.0,
+        },
+      ],
+    });
+
+    final last30 = bundle.last30Days(referenceNow: DateTime(2026, 12, 3));
+    expect(last30.days.length, 2); // Excludes 2026-10-15 (>30 days ago)
+    expect(last30.stats.pvEnergyKwh, closeTo(18.3, 0.001));
+    expect(last30.stats.loadEnergyKwh, closeTo(12.1, 0.001));
+    expect(last30.stats.effectiveSurplusKwh, closeTo(6.2, 0.001));
+
+    final custom = bundle.statsForDateRange(
+      start: DateTime(2026, 10, 1),
+      end: DateTime(2026, 11, 30),
+      label: '01/10/2026 - 30/11/2026',
+      referenceNow: DateTime(2026, 12, 3),
+    );
+    expect(custom.days.length, 2);
+    expect(custom.stats.pvEnergyKwh, closeTo(14.5, 0.001));
+    expect(custom.stats.loadEnergyKwh, closeTo(10.7, 0.001));
+
+    final pdfBytes = await SolarPdfReportService.buildPdfBytes(
+      periodName: '01/10/2026 - 30/11/2026',
+      stats: bundle,
+      currentReading: null,
+      autonomyText: '8h 00m hasta 30%',
+      criticalThreshold: 30.0,
+      timeline: const [],
+      customPeriodStat: custom.stats,
+      customDays: custom.days,
+    );
+    expect(pdfBytes.length, greaterThan(1500));
+    expect(String.fromCharCodes(pdfBytes.take(4)), '%PDF');
+  });
 }

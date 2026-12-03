@@ -37,6 +37,9 @@ class SolarPdfReportService {
     required String autonomyText,
     required double criticalThreshold,
     required List<SolarReading> timeline,
+    SolarEnergyPeriodStats? customPeriodStat,
+    List<SolarDailyStat>? customDays,
+    String? fileSlug,
   }) async {
     final bytes = await buildPdfBytes(
       periodName: periodName,
@@ -45,9 +48,17 @@ class SolarPdfReportService {
       autonomyText: autonomyText,
       criticalThreshold: criticalThreshold,
       timeline: timeline,
+      customPeriodStat: customPeriodStat,
+      customDays: customDays,
     );
     final dir = await getTemporaryDirectory();
-    final slug = periodName.toLowerCase().replaceAll('í', 'i');
+    final rawSlug = (fileSlug ?? periodName)
+        .toLowerCase()
+        .replaceAll('í', 'i')
+        .replaceAll('ú', 'u')
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    final slug = rawSlug.isEmpty ? 'personalizado' : rawSlug;
     final dateTag = DateFormat('yyyyMMdd_HHmm').format(DateTime.now());
     final file = File('${dir.path}/Informe_Solar_${slug}_$dateTag.pdf');
     await file.writeAsBytes(bytes, flush: true);
@@ -61,27 +72,32 @@ class SolarPdfReportService {
     required String autonomyText,
     required double criticalThreshold,
     required List<SolarReading> timeline,
+    SolarEnergyPeriodStats? customPeriodStat,
+    List<SolarDailyStat>? customDays,
   }) async {
     final pdf = pw.Document(
       title: 'Informe Solar Familiar - $periodName',
       author: 'Monitor Solar Familiar',
     );
 
-    final periodStat = switch (periodName) {
-      'Día' => stats.day,
-      'Semana' => stats.week,
-      _ => stats.month,
-    };
+    final periodStat = customPeriodStat ??
+        switch (periodName) {
+          'Día' => stats.day,
+          'Semana' => stats.week,
+          'Últimos 30 días' => stats.last30Days().stats,
+          _ => stats.month,
+        };
     final double savingsCop = periodStat.loadEnergyKwh * stats.tariffCop;
     final double surplusKwh = periodStat.effectiveSurplusKwh;
     final double surplusCop = surplusKwh * stats.tariffCop;
     final String generatedStr =
         DateFormat('dd/MM/yyyy HH:mm').format(DateTime.now());
 
-    final bool isDay = periodName == 'Día';
+    final bool isDay = customDays == null && periodName == 'Día';
     final todayReadings = _filterTodayReadings(timeline);
     final daySlots = _buildDayTimeSlots(todayReadings);
-    final periodDays = _selectPeriodDays(stats.dailyBreakdown, periodName);
+    final periodDays =
+        customDays ?? _selectPeriodDays(stats.dailyBreakdown, periodName);
 
     pdf.addPage(
       pw.MultiPage(
@@ -586,6 +602,11 @@ class SolarPdfReportService {
       return allDays.length > 7
           ? allDays.sublist(allDays.length - 7)
           : allDays;
+    }
+    if (periodName == 'Últimos 30 días') {
+      final cutoff = DateFormat('yyyy-MM-dd')
+          .format(DateTime.now().subtract(const Duration(days: 29)));
+      return allDays.where((d) => d.dateStr.compareTo(cutoff) >= 0).toList();
     }
     final monthPrefix = DateFormat('yyyy-MM').format(DateTime.now());
     final currentMonth =

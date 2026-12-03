@@ -331,4 +331,90 @@ class SolarEnergyStatsBundle {
       dailyBreakdown: updatedDaily,
     );
   }
+
+  static String formatDateKey(DateTime dt) =>
+      '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+
+  /// Agrega estadísticas reales y lista de días filtrados para un rango de fechas
+  /// personalizado o móvil (ej. Últimos 30 días).
+  ({SolarEnergyPeriodStats stats, List<SolarDailyStat> days}) statsForDateRange({
+    required DateTime start,
+    required DateTime end,
+    required String label,
+    DateTime? referenceNow,
+  }) {
+    final DateTime s = start.isAfter(end) ? end : start;
+    final DateTime e = start.isAfter(end) ? start : end;
+    final String startKey = formatDateKey(s);
+    final String endKey = formatDateKey(e);
+    final DateTime now = referenceNow ?? DateTime.now();
+    final String todayKey = formatDateKey(now);
+
+    final List<SolarDailyStat> days = dailyBreakdown
+        .where(
+          (d) =>
+              d.dateStr.compareTo(startKey) >= 0 &&
+              d.dateStr.compareTo(endKey) <= 0,
+        )
+        .toList();
+
+    final bool includesToday =
+        todayKey.compareTo(startKey) >= 0 && todayKey.compareTo(endKey) <= 0;
+    if (includesToday &&
+        days.every((d) => d.dateStr != todayKey) &&
+        (day.pvEnergyKwh > 0 || day.loadEnergyKwh > 0)) {
+      days.add(
+        SolarDailyStat(
+          dateStr: todayKey,
+          pvEnergyKwh: day.pvEnergyKwh,
+          loadEnergyKwh: day.loadEnergyKwh,
+          minSoc: 0.0,
+          maxSoc: 100.0,
+          solarCoveragePercent: day.solarCoveragePercent,
+          savingsCop: day.loadEnergyKwh * tariffCop,
+          surplusEnergyKwh: day.effectiveSurplusKwh,
+          surplusValueCop: day.effectiveSurplusKwh * tariffCop,
+          solarStartTime: day.solarStartTime,
+        ),
+      );
+    }
+
+    days.sort((a, b) => a.dateStr.compareTo(b.dateStr));
+
+    double totalPv = 0.0;
+    double totalLoad = 0.0;
+    for (final d in days) {
+      totalPv += d.pvEnergyKwh;
+      totalLoad += d.loadEnergyKwh;
+    }
+    final double surplus = math.max(0.0, totalPv - totalLoad);
+    final double coverage = totalLoad > 0.01
+        ? ((totalPv / totalLoad) * 100.0).clamp(0.0, 100.0)
+        : (totalPv > 0 ? 100.0 : 100.0);
+
+    return (
+      stats: SolarEnergyPeriodStats(
+        periodLabel: label,
+        pvEnergyKwh: totalPv,
+        loadEnergyKwh: totalLoad,
+        savingsCop: totalLoad * tariffCop,
+        solarCoveragePercent: coverage,
+        surplusEnergyKwh: surplus,
+        surplusValueCop: surplus * tariffCop,
+      ),
+      days: List.unmodifiable(days),
+    );
+  }
+
+  ({SolarEnergyPeriodStats stats, List<SolarDailyStat> days}) last30Days({
+    DateTime? referenceNow,
+  }) {
+    final DateTime now = referenceNow ?? DateTime.now();
+    return statsForDateRange(
+      start: now.subtract(const Duration(days: 29)),
+      end: now,
+      label: 'Últimos 30 días',
+      referenceNow: now,
+    );
+  }
 }

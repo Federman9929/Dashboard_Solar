@@ -24,10 +24,21 @@ class SolarReportsView extends StatefulWidget {
 
 class _SolarReportsViewState extends State<SolarReportsView> {
   int _selectedPeriodIndex = 0; // 0: Día, 1: Semana, 2: Mes
-  int _reportExportPeriodIndex = 0; // 0: Día, 1: Semana, 2: Mes
+  int _reportExportPeriodIndex = 0; // 0: Día, 1: Semana, 2: Mes, 3: Últimos 30 días, 4: Personalizado
+  DateTimeRange? _customDateRange;
   bool _isGeneratingPdf = false;
 
   static const List<String> _periods = ['Día', 'Semana', 'Mes'];
+  static const List<String> _reportPeriods = [
+    'Día',
+    'Semana',
+    'Mes',
+    'Últimos 30 días',
+    'Personalizado',
+  ];
+
+  String _formatShortDate(DateTime dt) =>
+      '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year}';
 
   String _formatCop(double value) {
     final int rounded = value.round();
@@ -54,13 +65,110 @@ class _SolarReportsViewState extends State<SolarReportsView> {
     };
   }
 
+  ({
+    String label,
+    String fileSlug,
+    SolarEnergyPeriodStats stats,
+    List<SolarDailyStat>? customDays,
+    bool isCustomOr30d,
+  }) _resolveReportSelection(SolarEnergyStatsBundle bundle) {
+    if (_reportExportPeriodIndex == 3) {
+      final res = bundle.last30Days();
+      return (
+        label: 'Últimos 30 días',
+        fileSlug: 'ultimos_30_dias',
+        stats: res.stats,
+        customDays: res.days,
+        isCustomOr30d: true,
+      );
+    }
+    if (_reportExportPeriodIndex == 4 && _customDateRange != null) {
+      final range = _customDateRange!;
+      final rangeLabel =
+          '${_formatShortDate(range.start)} - ${_formatShortDate(range.end)}';
+      final res = bundle.statsForDateRange(
+        start: range.start,
+        end: range.end,
+        label: rangeLabel,
+      );
+      return (
+        label: rangeLabel,
+        fileSlug:
+            '${SolarEnergyStatsBundle.formatDateKey(range.start)}_${SolarEnergyStatsBundle.formatDateKey(range.end)}',
+        stats: res.stats,
+        customDays: res.days,
+        isCustomOr30d: true,
+      );
+    }
+    final idx = _reportExportPeriodIndex.clamp(0, 2);
+    final name = _periods[idx];
+    return (
+      label: name,
+      fileSlug: name.toLowerCase().replaceAll('í', 'i'),
+      stats: _periodStatsFor(idx, bundle),
+      customDays: null,
+      isCustomOr30d: false,
+    );
+  }
+
+  Future<void> _pickCustomDateRange(
+    BuildContext context,
+    SolarEnergyStatsBundle stats,
+  ) async {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    DateTime earliest = today.subtract(const Duration(days: 365));
+    if (stats.dailyBreakdown.isNotEmpty) {
+      final parsed = DateTime.tryParse(stats.dailyBreakdown.first.dateStr);
+      if (parsed != null && parsed.isBefore(earliest)) {
+        earliest = parsed;
+      }
+    }
+    final defaultStart = today.subtract(const Duration(days: 6));
+    final initialRange = _customDateRange ??
+        DateTimeRange(
+          start: defaultStart.isBefore(earliest) ? earliest : defaultStart,
+          end: today,
+        );
+
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: earliest,
+      lastDate: today,
+      initialDateRange: initialRange,
+      helpText: 'Rango personalizado del informe',
+      cancelText: 'Cancelar',
+      confirmText: 'Aplicar',
+      saveText: 'Aplicar',
+      builder: (ctx, child) => Theme(
+        data: ThemeData.dark().copyWith(
+          colorScheme: const ColorScheme.dark(
+            primary: Color(0xFF40C4FF),
+            onPrimary: Colors.black,
+            surface: Color(0xFF161F30),
+            onSurface: Colors.white,
+          ),
+        ),
+        child: child!,
+      ),
+    );
+
+    if (picked != null && mounted) {
+      setState(() {
+        _customDateRange = picked;
+        _reportExportPeriodIndex = 4;
+      });
+    }
+  }
+
   String _buildReportText(int periodIndex) {
     final stats = widget.viewModel.energyStats;
     final reading = widget.currentReading;
     final autonomy = widget.viewModel.autonomyText;
     final tariff = widget.viewModel.kwhTariffCop;
-    final String periodName = _periods[periodIndex];
-    final periodStat = _periodStatsFor(periodIndex, stats);
+    final resolved = _resolveReportSelection(stats);
+    final String periodName = resolved.label;
+    final periodStat = resolved.stats;
     final double savingsCop = periodStat.loadEnergyKwh * tariff;
     final double surplusKwh = periodStat.effectiveSurplusKwh;
     final double surplusCop = surplusKwh * tariff;
@@ -70,8 +178,14 @@ class _SolarReportsViewState extends State<SolarReportsView> {
         '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')} '
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
 
-    final startLine = (periodIndex == 0 && periodStat.solarStartTime.isNotEmpty)
+    final startLine = (!resolved.isCustomOr30d &&
+            periodIndex == 0 &&
+            periodStat.solarStartTime.isNotEmpty)
         ? '⏱️ Inicio consumo solar hoy: ${periodStat.solarStartTime}\n'
+        : '';
+
+    final daysLine = resolved.customDays != null
+        ? '📅 Días con datos: ${resolved.customDays!.length}\n'
         : '';
 
     final batteryLine = reading != null
@@ -81,7 +195,7 @@ class _SolarReportsViewState extends State<SolarReportsView> {
     return '''☀️ INFORME DE RENDIMIENTO SOLAR
 Periodo: $periodName • $nowStr
 --------------------------------------
-${startLine}🏠 Consumo casa atendido: ${periodStat.loadEnergyKwh.toStringAsFixed(2)} kWh
+$startLine$daysLine🏠 Consumo casa atendido: ${periodStat.loadEnergyKwh.toStringAsFixed(2)} kWh
 🌞 Energía solar producida: ${periodStat.pvEnergyKwh.toStringAsFixed(2)} kWh
 💰 Ahorro real (consumo): ${_formatCop(savingsCop)}
 ⚡ Excedente no exportado: ${surplusKwh.toStringAsFixed(2)} kWh (~${_formatCop(surplusCop)})
@@ -93,10 +207,11 @@ Monitor Solar Familiar''';
   }
 
   Future<void> _openPdfPreview(BuildContext context, int periodIndex) async {
-    final String periodName = _periods[periodIndex];
     final vm = widget.viewModel;
     final reading = widget.currentReading;
     final stats = vm.energyStats;
+    final resolved = _resolveReportSelection(stats);
+    final String periodName = resolved.label;
     final autonomy = vm.autonomyText;
     final threshold = vm.criticalSocThreshold;
     final timeline = List<SolarReading>.from(vm.unifiedTimeline);
@@ -112,8 +227,7 @@ Monitor Solar Familiar''';
           body: PdfPreview(
             canChangeOrientation: false,
             canChangePageFormat: false,
-            pdfFileName:
-                'Informe_Solar_${periodName.toLowerCase().replaceAll('í', 'i')}.pdf',
+            pdfFileName: 'Informe_Solar_${resolved.fileSlug}.pdf',
             build: (_) => SolarPdfReportService.buildPdfBytes(
               periodName: periodName,
               stats: stats,
@@ -121,6 +235,8 @@ Monitor Solar Familiar''';
               autonomyText: autonomy,
               criticalThreshold: threshold,
               timeline: timeline,
+              customPeriodStat: resolved.isCustomOr30d ? resolved.stats : null,
+              customDays: resolved.customDays,
             ),
           ),
         ),
@@ -132,8 +248,9 @@ Monitor Solar Familiar''';
     if (_isGeneratingPdf) return;
     setState(() => _isGeneratingPdf = true);
     try {
-      final String periodName = _periods[periodIndex];
       final vm = widget.viewModel;
+      final resolved = _resolveReportSelection(vm.energyStats);
+      final String periodName = resolved.label;
       final file = await SolarPdfReportService.generateAndSavePdf(
         periodName: periodName,
         stats: vm.energyStats,
@@ -141,6 +258,9 @@ Monitor Solar Familiar''';
         autonomyText: vm.autonomyText,
         criticalThreshold: vm.criticalSocThreshold,
         timeline: List<SolarReading>.from(vm.unifiedTimeline),
+        customPeriodStat: resolved.isCustomOr30d ? resolved.stats : null,
+        customDays: resolved.customDays,
+        fileSlug: resolved.fileSlug,
       );
       await SharePlus.instance.share(
         ShareParams(
@@ -188,7 +308,8 @@ Monitor Solar Familiar''';
     final double liveSurplusW = reading != null
         ? (reading.pvPowerW - reading.loadPowerW).clamp(0.0, 99999.0)
         : 0.0;
-    final reportPreviewStat = _periodStatsFor(_reportExportPeriodIndex, stats);
+    final resolvedReport = _resolveReportSelection(stats);
+    final reportPreviewStat = resolvedReport.stats;
     final double reportPreviewSavingsCop =
         reportPreviewStat.loadEnergyKwh * tariff;
     final double reportPreviewSurplusKwh =
@@ -590,35 +711,111 @@ Monitor Solar Familiar''';
               const SizedBox(height: 10),
 
               // Rango de tiempo para el informe
-              Row(
-                children: [
-                  const Text(
-                    'Rango:',
-                    style: TextStyle(color: Colors.white70, fontSize: 12),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: SegmentedButton<int>(
-                      style: SegmentedButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        backgroundColor: Colors.black26,
-                        selectedBackgroundColor: const Color(0xFF40C4FF),
-                        selectedForegroundColor: Colors.black,
-                        foregroundColor: Colors.white70,
+              const Text(
+                'Rango:',
+                style: TextStyle(color: Colors.white70, fontSize: 12),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: List.generate(_reportPeriods.length, (idx) {
+                  final bool isSel = _reportExportPeriodIndex == idx;
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(9),
+                    onTap: () {
+                      if (idx == 4) {
+                        _pickCustomDateRange(context, stats);
+                      } else {
+                        setState(() => _reportExportPeriodIndex = idx);
+                      }
+                    },
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 11, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: isSel
+                            ? const Color(0xFF40C4FF)
+                            : Colors.black26,
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(
+                          color: isSel
+                              ? const Color(0xFF40C4FF)
+                              : Colors.white12,
+                        ),
                       ),
-                      segments: const [
-                        ButtonSegment(value: 0, label: Text('Día')),
-                        ButtonSegment(value: 1, label: Text('Semana')),
-                        ButtonSegment(value: 2, label: Text('Mes')),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (idx == 4) ...[
+                            Icon(
+                              Icons.date_range_rounded,
+                              size: 14,
+                              color: isSel ? Colors.black : Colors.white70,
+                            ),
+                            const SizedBox(width: 4),
+                          ],
+                          Text(
+                            _reportPeriods[idx],
+                            style: TextStyle(
+                              color: isSel ? Colors.black : Colors.white70,
+                              fontWeight:
+                                  isSel ? FontWeight.w800 : FontWeight.w600,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }),
+              ),
+              if (_reportExportPeriodIndex == 4 && _customDateRange != null) ...[
+                const SizedBox(height: 8),
+                InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => _pickCustomDateRange(context, stats),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF40C4FF).withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: const Color(0xFF40C4FF).withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.calendar_today_rounded,
+                          size: 13,
+                          color: Color(0xFF40C4FF),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          '${_formatShortDate(_customDateRange!.start)} – ${_formatShortDate(_customDateRange!.end)}',
+                          style: const TextStyle(
+                            color: Color(0xFF40C4FF),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        const Text(
+                          '• Cambiar',
+                          style: TextStyle(
+                            color: Colors.white60,
+                            fontSize: 10,
+                          ),
+                        ),
                       ],
-                      selected: {_reportExportPeriodIndex},
-                      onSelectionChanged: (val) {
-                        setState(() => _reportExportPeriodIndex = val.first);
-                      },
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
               const SizedBox(height: 10),
 
               // Vista previa en vivo del informe generado
@@ -633,6 +830,12 @@ Monitor Solar Familiar''';
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (resolvedReport.isCustomOr30d)
+                      _buildPreviewRow(
+                        'Periodo / Días con registro',
+                        '${resolvedReport.customDays?.length ?? 0} días',
+                        Colors.white70,
+                      ),
                     _buildPreviewRow(
                       'Consumo atendido',
                       '${reportPreviewStat.loadEnergyKwh.toStringAsFixed(2)} kWh',

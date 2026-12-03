@@ -449,13 +449,13 @@ class LocalHistoryDB:
                 (f"{month_prefix}%",),
             ).fetchone()
 
-            # 4. Desglose diario real de los últimos 31 días para gráficas y tablas PDF
+            # 4. Desglose diario real de hasta los últimos 180 días para gráficas, rango 30d/personalizado y tablas PDF
             daily_rows = conn.execute(
                 """
                 SELECT date_str, pv_energy_kwh, load_energy_kwh, battery_min_soc, battery_max_soc, solar_coverage_percent, solar_start_time
                 FROM daily_energy_stats
                 ORDER BY date_str DESC
-                LIMIT 31
+                LIMIT 180
                 """
             ).fetchall()
 
