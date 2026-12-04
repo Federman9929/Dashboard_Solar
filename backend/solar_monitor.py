@@ -72,6 +72,8 @@ class SolarTelemetry:
     status: str                  # "cargando" | "descargando" | "en_reposo"
     is_critical: bool            # True si battery_soc < CRITICAL_SOC_THRESHOLD
     source_mode: str             # "MODBUS_RTU" | "ESP32_TCP" | "SIMULATOR"
+    is_stale: bool = False       # True si la nube/sensor lleva minutos congelado o sin responder
+    data_age_seconds: int = 0    # Antigüedad en segundos de la última lectura real
 
 
 class LocalHistoryDB:
@@ -272,12 +274,36 @@ class LocalHistoryDB:
             conn.execute("INSERT OR REPLACE INTO db_meta (key, val) VALUES (?, ?)", (key, str(val)))
             conn.commit()
 
+    def get_latest_sample(self) -> Optional[Dict[str, Any]]:
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                """
+                SELECT epoch_ms, battery_voltage, battery_soc, pv_power_w,
+                       battery_power_w, battery_discharge_w, status, load_power_w
+                FROM telemetry_history
+                ORDER BY epoch_ms DESC
+                LIMIT 1
+                """
+            ).fetchone()
+            if not row:
+                return None
+            return {
+                "epoch_ms": int(row[0]),
+                "battery_voltage": float(row[1]),
+                "battery_soc": float(row[2]),
+                "pv_power_w": float(row[3]),
+                "battery_power_w": float(row[4]),
+                "battery_discharge_w": float(row[5]),
+                "status": str(row[6]),
+                "load_power_w": float(row[7]),
+            }
+
     def upsert_cloud_daily_totals(
         self,
         daily_totals: Dict[str, Dict[str, Any]],
         tariff_cop: float = 850.0,
     ) -> None:
-        """Sincroniza los totales diarios reales reportados por SmartESS (sin sobrescribir integración más alta del día)."""
+        """Sincroniza los totales diarios reales reportados por SmartESS sin degradar ni truncar días completos."""
         if not daily_totals:
             return
         now_ms = int(time.time() * 1000)
@@ -292,6 +318,24 @@ class LocalHistoryDB:
                 min_soc = round(float(info.get("min_soc", 0.0)), 1)
                 max_soc = round(float(info.get("max_soc", 100.0)), 1)
                 start_t = str(info.get("solar_start_time", ""))
+
+                existing = conn.execute(
+                    "SELECT pv_energy_kwh, load_energy_kwh, battery_min_soc, battery_max_soc, solar_start_time "
+                    "FROM daily_energy_stats WHERE date_str = ?",
+                    (date_str,),
+                ).fetchone()
+                if existing:
+                    ex_pv, ex_load, ex_min_s, ex_max_s, ex_start = existing
+                    # Nunca sobrescribir un registro diario con un total truncado menor
+                    pv_kwh = max(float(ex_pv or 0.0), pv_kwh)
+                    load_kwh = max(float(ex_load or 0.0), load_kwh)
+                    if ex_min_s and (min_soc <= 0.0 or ex_min_s < min_soc):
+                        min_soc = float(ex_min_s)
+                    if ex_max_s and ex_max_s > max_soc:
+                        max_soc = float(ex_max_s)
+                    if ex_start and (not start_t or ex_start < start_t):
+                        start_t = str(ex_start)
+
                 cov = round(min(100.0, (pv_kwh / max(0.01, load_kwh)) * 100.0), 1) if load_kwh > 0 else 100.0
                 sav = round(load_kwh * tariff_cop, 0)
                 conn.execute(
@@ -743,8 +787,45 @@ class InverterReader:
 
         data = self._smartess_client.get_latest_telemetry()
         if not data:
-            logger.warning("No se pudo obtener telemetría de SmartESS Cloud, usando respaldo...")
-            return self._read_simulator()
+            logger.warning("SmartESS Cloud sin respuesta; manteniendo última muestra real de BD como congelada.")
+            last_db = LocalHistoryDB(BASE_DIR / "solar_history.db").get_latest_sample()
+            if last_db:
+                now = datetime.now(timezone.utc)
+                age_s = max(0, int((now.timestamp() * 1000 - last_db["epoch_ms"]) / 1000))
+                batt_w = float(last_db["battery_power_w"])
+                return SolarTelemetry(
+                    timestamp=now.isoformat(),
+                    epoch_ms=int(now.timestamp() * 1000),
+                    battery_voltage=round(float(last_db["battery_voltage"]), 2),
+                    battery_soc=round(float(last_db["battery_soc"]), 1),
+                    pv_power_w=round(float(last_db["pv_power_w"]), 1),
+                    battery_power_w=round(batt_w, 1),
+                    battery_charge_w=round(max(0.0, batt_w), 1),
+                    battery_discharge_w=round(max(0.0, -batt_w), 1),
+                    load_power_w=round(float(last_db["load_power_w"]), 1),
+                    status=str(last_db["status"]),
+                    is_critical=False,
+                    source_mode="SMARTESS_CLOUD",
+                    is_stale=True,
+                    data_age_seconds=age_s,
+                )
+            now = datetime.now(timezone.utc)
+            return SolarTelemetry(
+                timestamp=now.isoformat(),
+                epoch_ms=int(now.timestamp() * 1000),
+                battery_voltage=0.0,
+                battery_soc=0.0,
+                pv_power_w=0.0,
+                battery_power_w=0.0,
+                battery_charge_w=0.0,
+                battery_discharge_w=0.0,
+                load_power_w=0.0,
+                status="en_reposo",
+                is_critical=False,
+                source_mode="SMARTESS_CLOUD",
+                is_stale=True,
+                data_age_seconds=0,
+            )
 
         # Extraer variables reales
         pv_w = float(data.get("pv_power_w", 0.0))
@@ -752,6 +833,8 @@ class InverterReader:
         batt_w = float(data.get("battery_power_w", 0.0))
         soc = float(data.get("battery_soc", 0.0))
         batt_v = float(data.get("battery_voltage", 0.0))
+        is_stale = bool(data.get("is_stale", False))
+        data_age_seconds = int(data.get("data_age_seconds", 0) or 0)
 
         # Si el inversor reporta SOC 0% por ser baterías de plomo-ácido o sin BMS CAN,
         # estimar el SOC a partir de la curva de voltaje de 48V o potencias
@@ -789,8 +872,10 @@ class InverterReader:
             battery_discharge_w=round(discharge_w, 1),
             load_power_w=round(load_w, 1),
             status=status,
-            is_critical=(soc < threshold and load_w > 15.0 and batt_w <= 20.0),
+            is_critical=(not is_stale and soc < threshold and load_w > 15.0 and batt_w <= 20.0),
             source_mode="SMARTESS_CLOUD",
+            is_stale=is_stale,
+            data_age_seconds=data_age_seconds,
         )
 
     def _read_must_wifi_plug(self) -> SolarTelemetry:
@@ -1475,26 +1560,28 @@ class SolarBackendService:
                     include_cloud=push_cloud_telemetry,
                 )
 
-                # Verificar si la batería bajó del umbral configurado
-                self.alert_manager.check_and_trigger(
-                    telemetry,
-                    self.mqtt_client,
-                    self.topic_alert,
-                    publish_fn=self._publish_all,
-                )
+                # Solo alertar, integrar kWh y guardar historial cuando la telemetría es fresca
+                if not telemetry.is_stale:
+                    self.alert_manager.check_and_trigger(
+                        telemetry,
+                        self.mqtt_client,
+                        self.topic_alert,
+                        publish_fn=self._publish_all,
+                    )
 
-                # Integrar energía en vivo segundo a segundo entre guardados de BD
-                dt_h = max(0.0, min(15.0, now - self._last_telemetry_integrate_time)) / 3600.0
-                self._last_telemetry_integrate_time = now
-                self._live_extra_pv_kwh += (telemetry.pv_power_w * dt_h) / 1000.0
-                self._live_extra_load_kwh += (telemetry.load_power_w * dt_h) / 1000.0
+                    dt_h = max(0.0, min(15.0, now - self._last_telemetry_integrate_time)) / 3600.0
+                    self._last_telemetry_integrate_time = now
+                    self._live_extra_pv_kwh += (telemetry.pv_power_w * dt_h) / 1000.0
+                    self._live_extra_load_kwh += (telemetry.load_power_w * dt_h) / 1000.0
 
-                # Guardar muestra en base de datos SQLite cada 15 segundos para alta resolución en rangos cortos
-                if (now - self._last_history_save_time) >= 15.0:
-                    self.db.insert_sample(telemetry)
-                    self._last_history_save_time = now
-                    self._live_extra_pv_kwh = 0.0
-                    self._live_extra_load_kwh = 0.0
+                    # Guardar muestra en base de datos SQLite cada 15 segundos
+                    if (now - self._last_history_save_time) >= 15.0:
+                        self.db.insert_sample(telemetry)
+                        self._last_history_save_time = now
+                        self._live_extra_pv_kwh = 0.0
+                        self._live_extra_load_kwh = 0.0
+                else:
+                    self._last_telemetry_integrate_time = now
 
                 # Publicar estadísticas en vivo cada 5s en local y cada 60s en la nube
                 if (now - self._last_stats_publish_time) >= 5.0:

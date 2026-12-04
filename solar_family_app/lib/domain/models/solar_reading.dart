@@ -30,6 +30,8 @@ class SolarReading {
     required this.status,
     required this.isCritical,
     required this.sourceMode,
+    this.isStale = false,
+    this.dataAgeSeconds = 0,
   });
 
   final DateTime timestamp;
@@ -44,6 +46,8 @@ class SolarReading {
   final SolarSystemStatus status;
   final bool isCritical;
   final String sourceMode;
+  final bool isStale;
+  final int dataAgeSeconds;
 
   /// Determina si el indicador visual de la notificación permanente y UI
   /// debe ser verde (cargando o nivel saludable por encima del umbral)
@@ -97,6 +101,8 @@ class SolarReading {
       ),
       isCritical: (json['is_critical'] as bool?) ?? (soc < 30.0),
       sourceMode: (json['source_mode'] as String?) ?? 'LOCAL',
+      isStale: (json['is_stale'] as bool?) ?? false,
+      dataAgeSeconds: (json['data_age_seconds'] as num?)?.toInt() ?? 0,
     );
   }
 

@@ -450,4 +450,33 @@ void main() {
     );
     expect(AppUpdateService.isUpdateAvailable(invalidUrlRelease, 1), isFalse);
   });
+
+  test('SolarReading parses stale cloud indicator safely', () {
+    final stale = SolarReading.fromJson({
+      'epoch_ms': DateTime.now().millisecondsSinceEpoch,
+      'battery_voltage': 54.2,
+      'battery_soc': 98.9,
+      'pv_power_w': 858.4,
+      'battery_power_w': -770.1,
+      'load_power_w': 1456.5,
+      'status': 'descargando',
+      'is_critical': false,
+      'source_mode': 'SMARTESS_CLOUD',
+      'is_stale': true,
+      'data_age_seconds': 3600,
+    });
+    expect(stale.isStale, isTrue);
+    expect(stale.dataAgeSeconds, 3600);
+
+    final fresh = SolarReading.fromJson({
+      'epoch_ms': DateTime.now().millisecondsSinceEpoch,
+      'battery_voltage': 52.0,
+      'battery_soc': 70.0,
+      'pv_power_w': 500.0,
+      'battery_power_w': 100.0,
+      'load_power_w': 400.0,
+    });
+    expect(fresh.isStale, isFalse);
+    expect(fresh.dataAgeSeconds, 0);
+  });
 }

@@ -75,6 +75,8 @@ class SmartESSCloudClient:
         self._filtered_soc: Optional[float] = None
         self._last_coulomb_time: Optional[float] = None
         self._last_remote_raw_ts: Optional[str] = None
+        self._last_remote_epoch_s: Optional[float] = None
+        self._last_remote_change_time: float = 0.0
         self._cached_24h_history: List[Dict[str, Any]] = []
         self._last_history_sync_time: float = 0.0
         self.daily_cloud_totals: Dict[str, Dict[str, Any]] = {}
@@ -108,6 +110,31 @@ class SmartESSCloudClient:
                 ratio = (batt_v - v0) / (v1 - v0)
                 return round(s0 + ratio * (s1 - s0), 1)
         return 50.0
+
+    @staticmethod
+    def is_plausible_bms_soc(
+        reported_soc: float,
+        batt_v: float,
+        prev_soc: Optional[float] = None,
+        dt_seconds: Optional[float] = None,
+    ) -> bool:
+        """
+        Filtra tramas corruptas del datalogger MUST (que a veces reporta SOC=0% o ~14-15%
+        cuando el banco está a 54-56V / 80-100% real).
+        """
+        if reported_soc <= 0.0 or reported_soc > 100.0:
+            return False
+        # Con >= 53.5V (LiFePO4 16S en flotación/absorción), un SOC < 35% es imposible
+        if batt_v >= 53.5 and reported_soc < 35.0:
+            return False
+        # Con >= 52.8V (~85%+ en reposo/carga), un SOC < 25% es glitch
+        if batt_v >= 52.8 and reported_soc < 25.0:
+            return False
+        # Salto brusco > 25% en menos de 15 minutos es lectura corrupta
+        if prev_soc is not None and dt_seconds is not None and 0.0 <= dt_seconds < 900.0:
+            if abs(reported_soc - prev_soc) > 25.0:
+                return False
+        return True
 
     @staticmethod
     def coulomb_step_soc(prev_soc: float, net_charge_w: float, dt_seconds: float) -> float:
@@ -235,6 +262,13 @@ class SmartESSCloudClient:
         if abs(net_charge_w) < 1.0 and (pv_power_w > 0 or load_power_w > 0):
             net_charge_w = round(pv_power_w - load_power_w, 1)
 
+        remote_epoch_s: Optional[float] = None
+        if raw_ts:
+            try:
+                remote_epoch_s = datetime.strptime(raw_ts, "%Y-%m-%d %H:%M:%S").timestamp()
+            except Exception:
+                remote_epoch_s = None
+
         with self._lock:
             dt_coulomb = (
                 max(0.1, min(30.0, now - self._last_coulomb_time))
@@ -243,25 +277,49 @@ class SmartESSCloudClient:
             )
             self._last_coulomb_time = now
 
-            if reported_soc > 0.0:
-                # ¡Llegó una trama con lectura válida del BMS del inversor!
-                if self._filtered_soc is None or raw_ts != self._last_remote_raw_ts:
-                    self._filtered_soc = round(reported_soc, 1)
-                else:
+            is_new_timestamp = bool(raw_ts) and (raw_ts != self._last_remote_raw_ts)
+            if is_new_timestamp:
+                self._last_remote_change_time = now
+            elif self._last_remote_change_time == 0.0:
+                self._last_remote_change_time = remote_epoch_s or now
+
+            if remote_epoch_s is not None:
+                self._last_remote_epoch_s = remote_epoch_s
+
+            bms_dt = (
+                (now - self._last_remote_change_time)
+                if self._last_remote_change_time > 0
+                else None
+            )
+            plausible_soc = self.is_plausible_bms_soc(
+                reported_soc,
+                batt_v,
+                prev_soc=self._filtered_soc,
+                dt_seconds=None if is_new_timestamp else bms_dt,
+            )
+
+            since_change_s = (
+                max(0.0, now - self._last_remote_change_time)
+                if self._last_remote_change_time > 0
+                else 0.0
+            )
+            remote_fresh = (
+                remote_epoch_s is None or max(0.0, now - remote_epoch_s) <= 600.0
+            )
+
+            if plausible_soc and (self._filtered_soc is None or is_new_timestamp):
+                # ¡Llegó una trama válida nueva del BMS del inversor!
+                self._filtered_soc = round(reported_soc, 1)
+            elif self._filtered_soc is not None:
+                # Limitar extrapolación coulométrica a <= 180s desde el último paquete fresco;
+                # si la nube está congelada, no derivar SOC hacia 0% o 100%.
+                if remote_fresh and since_change_s <= 180.0:
                     self._filtered_soc = round(
                         self.coulomb_step_soc(self._filtered_soc, net_charge_w, dt_coulomb),
                         2,
                     )
             else:
-                # El datalogger envió SOC=0 (pérdida intermitente de trama BMS).
-                # Mantenemos el conteo coulométrico continuo desde el último SOC real del BMS.
-                if self._filtered_soc is not None:
-                    self._filtered_soc = round(
-                        self.coulomb_step_soc(self._filtered_soc, net_charge_w, dt_coulomb),
-                        2,
-                    )
-                else:
-                    self._filtered_soc = self.voltage_to_fallback_soc(batt_v)
+                self._filtered_soc = self.voltage_to_fallback_soc(batt_v)
 
             self._last_remote_raw_ts = raw_ts
             display_soc = round(self._filtered_soc, 1)
@@ -278,6 +336,7 @@ class SmartESSCloudClient:
                 "inverter_voltage": inverter_v,
                 "work_state": work_state,
                 "raw_timestamp": raw_ts,
+                "remote_epoch_s": remote_epoch_s,
             }
             self._last_fetch_time = now
 
@@ -314,7 +373,7 @@ class SmartESSCloudClient:
                 rows = list(dat.get("row", []))
                 total_rows = int(dat.get("total", len(rows)) or len(rows))
                 page_idx = 1
-                while len(rows) < total_rows and page_idx < 5:
+                while len(rows) < total_rows and page_idx < 25:
                     action_p = (
                         f"&action=queryDeviceDataOneDayPaging&source=1"
                         f"&devcode={self.devcode}&pn={self.pn}&devaddr={self.devaddr}"
@@ -330,6 +389,7 @@ class SmartESSCloudClient:
                 if not titles or not rows:
                     continue
 
+                fetched_full_day = len(rows) >= total_rows
                 idx_map = {name: i for i, name in enumerate(titles)}
                 acc_pv_values: List[float] = []
                 acc_load_values: List[float] = []
@@ -363,6 +423,13 @@ class SmartESSCloudClient:
 
                     load_w_day = float(fields[idx_map.get("PLoad", 16)] or 0.0)
                     soc_day = float(fields[idx_map.get("SOC", 15)] or 0.0)
+                    batt_v_day = float(fields[idx_map.get("Battery Voltage", 2)] or 0.0)
+                    if not self.is_plausible_bms_soc(
+                        soc_day,
+                        batt_v_day,
+                        prev_soc=valid_socs[-1] if valid_socs else None,
+                    ):
+                        soc_day = 0.0
                     if soc_day > 0:
                         valid_socs.append(soc_day)
                     if load_w_day > 5.0 and first_load_hhmm is None:
@@ -372,7 +439,7 @@ class SmartESSCloudClient:
                     if epoch_ms < cutoff_ms:
                         continue
 
-                    batt_v = float(fields[idx_map.get("Battery Voltage", 2)] or 0.0)
+                    batt_v = batt_v_day
                     pv_w = float(fields[idx_map.get("PV Total Charger Power", 14)] or 0.0)
                     load_w = load_w_day
                     rep_soc = soc_day
@@ -404,7 +471,7 @@ class SmartESSCloudClient:
                         "status": status,
                     }
 
-                if acc_pv_values or acc_load_values:
+                if fetched_full_day and (acc_pv_values or acc_load_values):
                     pv_kwh_day = round(max(0.0, acc_pv_values[-1] - acc_pv_values[0]), 2) if len(acc_pv_values) >= 2 else 0.0
                     load_kwh_day = round(max(0.0, acc_load_values[-1] - acc_load_values[0]), 2) if len(acc_load_values) >= 2 else 0.0
                     self.daily_cloud_totals[date_str] = {
@@ -502,12 +569,16 @@ class SmartESSCloudClient:
         """
         with self._lock:
             base = dict(self._base_telemetry) if self._base_telemetry else None
+            last_fetch_time = self._last_fetch_time
+            filtered_soc = self._filtered_soc
 
         if base is None:
             try:
                 self._fetch_remote_once()
                 with self._lock:
                     base = dict(self._base_telemetry) if self._base_telemetry else None
+                    last_fetch_time = self._last_fetch_time
+                    filtered_soc = self._filtered_soc
             except Exception:
                 pass
             if base is None:
@@ -519,7 +590,33 @@ class SmartESSCloudClient:
         base_v = float(base.get("battery_voltage", 52.0))
         base_net_batt = float(base.get("battery_power_w", 0.0))
 
-        # Micro-oscilación realista únicamente en potencias instantáneas (W)
+        remote_epoch_s = base.get("remote_epoch_s")
+        remote_age_s = (
+            max(0.0, now - float(remote_epoch_s))
+            if remote_epoch_s is not None
+            else 0.0
+        )
+        fetch_age_s = max(0.0, now - last_fetch_time) if last_fetch_time > 0 else 0.0
+        max_age_s = max(remote_age_s, fetch_age_s)
+        is_stale = (remote_age_s > 600.0) or (fetch_age_s > 120.0)
+
+        live_soc = round(
+            filtered_soc if filtered_soc is not None else float(base.get("battery_soc", 50.0)),
+            1,
+        )
+
+        if is_stale:
+            # No simular oscilaciones falsas cuando SmartESS Cloud está caído o congelado
+            base["pv_power_w"] = round(base_pv, 1)
+            base["load_power_w"] = round(base_load, 1)
+            base["battery_power_w"] = round(base_net_batt, 1)
+            base["battery_soc"] = live_soc
+            base["battery_voltage"] = round(base_v, 2)
+            base["is_stale"] = True
+            base["data_age_seconds"] = int(max_age_s)
+            return base
+
+        # Micro-oscilación realista únicamente cuando hay lecturas frescas de nube
         phase = now * 1.7
         if base_pv > 5.0:
             pv_jitter = math.sin(phase) * max(1.0, base_pv * 0.005) + random.uniform(-0.5, 0.5)
@@ -535,12 +632,11 @@ class SmartESSCloudClient:
 
         live_net_batt = round(base_net_batt + (live_pv - base_pv) - (live_load - base_load), 1)
 
-        with self._lock:
-            live_soc = round(self._filtered_soc if self._filtered_soc is not None else float(base.get("battery_soc", 50.0)), 1)
-
         base["pv_power_w"] = live_pv
         base["load_power_w"] = live_load
         base["battery_power_w"] = live_net_batt
         base["battery_soc"] = live_soc
         base["battery_voltage"] = round(base_v, 2)
+        base["is_stale"] = False
+        base["data_age_seconds"] = int(max_age_s)
         return base

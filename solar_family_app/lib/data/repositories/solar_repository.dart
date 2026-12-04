@@ -429,17 +429,22 @@ class SolarRepository {
             status: rawReading.status,
             isCritical: effectiveSoc < _criticalSocThreshold,
             sourceMode: rawReading.sourceMode,
+            isStale: rawReading.isStale,
+            dataAgeSeconds: rawReading.dataAgeSeconds,
           );
 
     // 1. Mantener ventana en tiempo real de 10 minutos a 1s (600 puntos en RAM = <40KB)
-    _realtimeReadings.add(reading);
-    if (_realtimeReadings.length > 600) {
-      _realtimeReadings.removeAt(0);
+    if (!reading.isStale) {
+      _realtimeReadings.add(reading);
+      if (_realtimeReadings.length > 600) {
+        _realtimeReadings.removeAt(0);
+      }
     }
 
-    // 2. Añadir al historial cada 15 segundos de forma estrictamente append-only (inmutable)
-    if (_history24h.isEmpty ||
-        (reading.epochMs - _history24h.last.epochMs) >= 15 * 1000) {
+    // 2. Añadir al historial cada 15 segundos solo si la lectura es fresca (no congelada)
+    if (!reading.isStale &&
+        (_history24h.isEmpty ||
+            (reading.epochMs - _history24h.last.epochMs) >= 15 * 1000)) {
       _history24h.add(reading);
       if (_history24h.length > 720) {
         _history24h.removeAt(0);
@@ -450,10 +455,10 @@ class SolarRepository {
     _realtimeWindowController.add(List.unmodifiable(_realtimeReadings));
     _readingStreamController.add(reading);
 
-    // 2.5 Integrar energía y ahorro en vivo segundo a segundo (basado en carga consumida de la casa)
+    // 2.5 Integrar energía y ahorro en vivo solo cuando los datos no están congelados
     if (rawReading.sourceMode != 'TEST_ALERTA') {
       final nowMs = reading.epochMs;
-      if (_lastLiveStatsEpochMs != null) {
+      if (!reading.isStale && _lastLiveStatsEpochMs != null) {
         final dtS = ((nowMs - _lastLiveStatsEpochMs!) / 1000.0).clamp(0.0, 15.0);
         if (dtS > 0) {
           final dtH = dtS / 3600.0;
@@ -491,12 +496,13 @@ class SolarRepository {
       ),
     );
 
-    // 4. Evaluar umbral crítico configurable por el usuario (solo si hay carga activa en casa y está descargando)
+    // 4. Evaluar umbral crítico configurable por el usuario (nunca disparar con datos congelados)
     final isTest = reading.sourceMode == 'TEST_ALERTA';
     if (isTest ||
-        reading.shouldTriggerLowBatteryAlert(
-          threshold: _criticalSocThreshold,
-        )) {
+        (!reading.isStale &&
+            reading.shouldTriggerLowBatteryAlert(
+              threshold: _criticalSocThreshold,
+            ))) {
       _triggerCriticalAlertFlow(reading, force: isTest);
     } else {
       // Si se desconectó la carga (red pública), subió del umbral o está cargando:

@@ -53,7 +53,7 @@ class AppUpdateService {
   static const String _prefLastCheckMs = 'last_app_update_check_ms';
   static const String _prefLastBgNotifiedCode = 'last_bg_notified_update_code';
   static const String _prefInstalledVersionCode = 'installed_app_version_code';
-  static const int _fallbackVersionCode = 2;
+  static const int _fallbackVersionCode = 3;
   static const Duration _autoCheckCooldown = Duration(hours: 4);
 
   static const MethodChannel _channel =
@@ -63,14 +63,14 @@ class AppUpdateService {
 
   static Future<InstalledAppVersion> getInstalledVersion() async {
     if (kIsWeb || !Platform.isAndroid) {
-      return const InstalledAppVersion(versionCode: 2, versionName: '1.1.0');
+      return const InstalledAppVersion(versionCode: 3, versionName: '1.1.1');
     }
     try {
       final raw =
           await _channel.invokeMapMethod<String, dynamic>('getAppVersionInfo');
       if (raw != null) {
-        final code = (raw['versionCode'] as num?)?.toInt() ?? 2;
-        final name = (raw['versionName'] as String?) ?? '1.1.0';
+        final code = (raw['versionCode'] as num?)?.toInt() ?? 3;
+        final name = (raw['versionName'] as String?) ?? '1.1.1';
         try {
           final prefs = await SharedPreferences.getInstance();
           await prefs.setInt(_prefInstalledVersionCode, code);
@@ -78,7 +78,7 @@ class AppUpdateService {
         return InstalledAppVersion(versionCode: code, versionName: name);
       }
     } catch (_) {}
-    return const InstalledAppVersion(versionCode: 2, versionName: '1.1.0');
+    return const InstalledAppVersion(versionCode: 3, versionName: '1.1.1');
   }
 
   static bool isUpdateAvailable(

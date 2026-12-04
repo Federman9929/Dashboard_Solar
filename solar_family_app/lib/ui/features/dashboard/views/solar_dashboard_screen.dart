@@ -108,6 +108,9 @@ class _SolarDashboardScreenState extends State<SolarDashboardScreen> {
                 if (criticalAlert != null)
                   _buildSimpleAlertBanner(criticalAlert, threshold),
 
+                if (reading != null && reading.isStale)
+                  _buildStaleDataBanner(reading),
+
                 if (reading != null)
                   _buildPersistentNotificationPreviewBar(reading, threshold),
 
@@ -570,6 +573,44 @@ class _SolarDashboardScreenState extends State<SolarDashboardScreen> {
                   ),
                 ),
               ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStaleDataBanner(SolarReading reading) {
+    final int minsTotal = (reading.dataAgeSeconds / 60).round().clamp(1, 9999);
+    final int hrs = minsTotal ~/ 60;
+    final int mins = minsTotal % 60;
+    final String ageLabel =
+        hrs > 0 ? '${hrs}h ${mins.toString().padLeft(2, '0')}m' : '$minsTotal min';
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: const BoxDecoration(
+        color: Color(0xFF2D220D),
+        border: Border(
+          bottom: BorderSide(color: Color(0xFFFFB300), width: 1.0),
+        ),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.cloud_off_rounded,
+            color: Color(0xFFFFB300),
+            size: 18,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Nube SmartESS sin actualizar hace $ageLabel • Mostrando último dato real sin sumar energía falsa.',
+              style: const TextStyle(
+                color: Color(0xFFFFE082),
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ],
