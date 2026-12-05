@@ -627,8 +627,6 @@ class SmartESSCloudClient:
 
         if base is None:
             # No bloquear el bucle de 1s si la nube está en backoff; el hilo de fondo ya la consulta
-            if (now - last_fetch_time) >= 15.0:
-                return None
             return None
 
         now = time.time()
