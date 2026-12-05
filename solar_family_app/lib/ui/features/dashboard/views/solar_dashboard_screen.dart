@@ -21,19 +21,34 @@ class SolarDashboardScreen extends StatefulWidget {
   State<SolarDashboardScreen> createState() => _SolarDashboardScreenState();
 }
 
-class _SolarDashboardScreenState extends State<SolarDashboardScreen> {
+class _SolarDashboardScreenState extends State<SolarDashboardScreen>
+    with WidgetsBindingObserver {
   SolarDashboardViewModel get viewModel => widget.viewModel;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      Timer(const Duration(seconds: 3), () {
+      Timer(const Duration(seconds: 2), () {
         if (mounted) {
           unawaited(AppUpdateService.checkAndInstallUpdate(context));
         }
       });
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      unawaited(AppUpdateService.checkAndInstallUpdate(context));
+    }
   }
 
   @override

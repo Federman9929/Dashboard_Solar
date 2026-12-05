@@ -1,7 +1,7 @@
 {
-  "version_code": 3,
-  "version_name": "1.1.1",
+  "version_code": 4,
+  "version_name": "1.1.2",
   "apk_url": "https://raw.githubusercontent.com/Federman9929/Dashboard_Solar/main/Monitor_Solar_Familiar.apk",
-  "release_notes": "Protección contra datos congelados de SmartESS Cloud, corrección de picos falsos de BMS y totales diarios.",
+  "release_notes": "Chequeo automático de actualizaciones al abrir/volver a la app y mejoras de reconexión.",
   "updated_at": "2026-12-04"
 }

@@ -10,12 +10,15 @@ Módulo cliente resiliente de alta precisión para SmartESS / DessMonitor (MUST 
 """
 
 import hashlib
+import json
 import logging
 import math
+import os
 import random
 import threading
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
@@ -80,22 +83,58 @@ class SmartESSCloudClient:
         self._cached_24h_history: List[Dict[str, Any]] = []
         self._last_history_sync_time: float = 0.0
         self.daily_cloud_totals: Dict[str, Dict[str, Any]] = {}
+        self._consecutive_failures: int = 0
+        self._token_cache_path = Path(__file__).resolve().parent / "logs" / ".smartess_token.json"
+        self._load_cached_token()
 
-        # Sesión HTTP con Keep-Alive y Retry automático
+        # Sesión HTTP con timeout generoso hacia Hong Kong y sin reintentos SYN agresivos
         self.session = requests.Session()
         retry_strategy = Retry(
-            total=2,
-            backoff_factor=0.4,
-            status_forcelist=[429, 500, 502, 503, 504],
+            total=0,
+            status_forcelist=[500, 502, 503, 504],
             allowed_methods=["GET", "POST"],
         )
-        adapter = HTTPAdapter(max_retries=retry_strategy, pool_connections=4, pool_maxsize=4)
+        adapter = HTTPAdapter(max_retries=retry_strategy, pool_connections=2, pool_maxsize=2)
         self.session.mount("https://", adapter)
         self.session.mount("http://", adapter)
 
         # Hilo dedicado en segundo plano para no bloquear jamás el bucle de 1s
         self._bg_thread = threading.Thread(target=self._background_sync_loop, daemon=True)
         self._bg_thread.start()
+
+    def _load_cached_token(self) -> None:
+        try:
+            if not self._token_cache_path.exists():
+                return
+            data = json.loads(self._token_cache_path.read_text(encoding="utf-8"))
+            tok = str(data.get("token") or "")
+            sec = str(data.get("secret") or "")
+            exp = float(data.get("expire_time") or 0.0)
+            if tok and sec and time.time() < exp:
+                self.token = tok
+                self.secret = sec
+                self.token_expire_time = exp
+                logger.info("Sesión SmartESS restaurada desde caché local sin re-login.")
+        except Exception:
+            pass
+
+    def _save_cached_token(self) -> None:
+        try:
+            if not self.token or not self.secret:
+                return
+            os.makedirs(self._token_cache_path.parent, exist_ok=True)
+            self._token_cache_path.write_text(
+                json.dumps(
+                    {
+                        "token": self.token,
+                        "secret": self.secret,
+                        "expire_time": self.token_expire_time,
+                    }
+                ),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
 
     @staticmethod
     def voltage_to_fallback_soc(batt_v: float) -> float:
@@ -157,7 +196,7 @@ class SmartESSCloudClient:
             sign = hashlib.sha1((salt + pwd_hash + action_str).encode("utf-8")).hexdigest()
 
             url = f"https://web.dessmonitor.com/public/?sign={sign}&salt={salt}{action_str}"
-            resp = self.session.post(url, timeout=8)
+            resp = self.session.get(url, timeout=(12, 12))
             data = resp.json()
 
             if data.get("err") == 0:
@@ -166,8 +205,8 @@ class SmartESSCloudClient:
                 self.secret = dat.get("secret")
                 expire_seconds = float(dat.get("expire", 432000))
                 self.token_expire_time = time.time() + expire_seconds - 300
+                self._save_cached_token()
                 logger.info(f"Autenticado exitosamente en SmartESS como {dat.get('usr')}")
-                self._load_device_info()
                 return True
             else:
                 logger.error(f"Error de autenticación SmartESS: {data.get('desc')}")
@@ -205,29 +244,30 @@ class SmartESSCloudClient:
         raw_sign = f"{salt}{self.secret}{self.token}{action_query}"
         sign = hashlib.sha1(raw_sign.encode("utf-8")).hexdigest()
         url = f"https://web.dessmonitor.com/public/?sign={sign}&salt={salt}&token={self.token}{action_query}"
-        resp = self.session.get(url, timeout=8)
+        resp = self.session.get(url, timeout=(12, 12))
         return resp.json()
 
     def _background_sync_loop(self) -> None:
         while True:
+            ok = False
             try:
-                self._fetch_remote_once()
+                ok = self._fetch_remote_once()
             except Exception as e:
                 logger.debug(f"Ciclo background SmartESS: {e}")
-            time.sleep(self.cache_ttl_seconds)
+            if ok:
+                self._consecutive_failures = 0
+                sleep_s = self.cache_ttl_seconds
+            else:
+                self._consecutive_failures += 1
+                # Esperar progresivamente (10s..45s) si HK está saturado para evitar bloqueo WAF/SYN
+                sleep_s = min(45.0, max(10.0, self.cache_ttl_seconds * (1 + self._consecutive_failures)))
+            time.sleep(sleep_s)
 
-    def _fetch_remote_once(self) -> None:
+    def _fetch_remote_once(self) -> bool:
         if not self._ensure_token():
-            return
+            return False
 
-        # Si aún no tenemos el ancla real del BMS (o cada 3 minutos para re-sincronizar con el historial),
-        # reconstruir el historial de 24h que extrae todos los puntos donde `SOC > 0`.
         now = time.time()
-        if self._filtered_soc is None or (now - self._last_history_sync_time) >= 180.0:
-            history_pts = self.fetch_real_24h_history()
-            if history_pts:
-                self._last_history_sync_time = now
-
         last_action = (
             f"&action=queryDeviceLastData&source=1"
             f"&devcode={self.devcode}&pn={self.pn}&devaddr={self.devaddr}&sn={self.sn}&i18n=en_US"
@@ -236,12 +276,15 @@ class SmartESSCloudClient:
         if resp.get("err") in (257, 258, 401):
             self.token = None
             if not self._ensure_token():
-                return
+                return False
             resp = self._api_get(last_action)
 
         items = resp.get("dat", [])
         if not isinstance(items, list) or not items:
-            return
+            err_code = resp.get("err")
+            if err_code not in (None, 0):
+                logger.warning(f"SmartESS Cloud devolvió error de servidor: err={err_code} ({resp.get('desc')})")
+            return False
 
         kv = {it.get("title"): it.get("val") for it in items if isinstance(it, dict)}
 
@@ -339,6 +382,16 @@ class SmartESSCloudClient:
                 "remote_epoch_s": remote_epoch_s,
             }
             self._last_fetch_time = now
+
+        # Re-sincronizar historial de 24h después de asegurar la telemetría viva (cada 5 min)
+        if (now - self._last_history_sync_time) >= 300.0:
+            try:
+                history_pts = self.fetch_real_24h_history()
+                if history_pts:
+                    self._last_history_sync_time = now
+            except Exception:
+                pass
+        return True
 
     def fetch_real_24h_history(self) -> List[Dict[str, Any]]:
         """
@@ -573,16 +626,10 @@ class SmartESSCloudClient:
             filtered_soc = self._filtered_soc
 
         if base is None:
-            try:
-                self._fetch_remote_once()
-                with self._lock:
-                    base = dict(self._base_telemetry) if self._base_telemetry else None
-                    last_fetch_time = self._last_fetch_time
-                    filtered_soc = self._filtered_soc
-            except Exception:
-                pass
-            if base is None:
+            # No bloquear el bucle de 1s si la nube está en backoff; el hilo de fondo ya la consulta
+            if (now - last_fetch_time) >= 15.0:
                 return None
+            return None
 
         now = time.time()
         base_pv = float(base.get("pv_power_w", 0.0))
