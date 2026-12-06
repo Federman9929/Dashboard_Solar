@@ -19,6 +19,7 @@ import socket
 import sqlite3
 import ssl
 import sys
+import threading
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -761,6 +762,17 @@ class InverterReader:
         # Estado interno del simulador para transiciones suaves y realistas
         self._sim_soc = 78.5
         self._sim_direction = -1.0  # Descargando o cargando suavemente
+        self._smartess_lock = threading.Lock()
+        self._smartess_client = None
+
+    def get_smartess_client(self):
+        with self._smartess_lock:
+            if self._smartess_client is None:
+                from smartess_cloud import SmartESSCloudClient
+                email = os.getenv("SMARTESS_EMAIL", "Federman9915@gmail.com")
+                password = os.getenv("SMARTESS_PASSWORD", "Federman99")
+                self._smartess_client = SmartESSCloudClient(email=email, password=password)
+            return self._smartess_client
 
     def read_telemetry(self) -> SolarTelemetry:
         if self.mode == "SMARTESS_CLOUD":
@@ -779,13 +791,8 @@ class InverterReader:
         Lee los datos reales de tu inversor MUST a través de la API oficial de SmartESS Cloud.
         Funciona desde cualquier piso de la casa sin importar a qué red Wi-Fi esté la Mac.
         """
-        if not hasattr(self, "_smartess_client"):
-            from smartess_cloud import SmartESSCloudClient
-            email = os.getenv("SMARTESS_EMAIL", "Federman9915@gmail.com")
-            password = os.getenv("SMARTESS_PASSWORD", "Federman99")
-            self._smartess_client = SmartESSCloudClient(email=email, password=password)
-
-        data = self._smartess_client.get_latest_telemetry()
+        client = self.get_smartess_client()
+        data = client.get_latest_telemetry()
         if not data:
             logger.warning("SmartESS Cloud sin respuesta; manteniendo última muestra real de BD como congelada.")
             last_db = LocalHistoryDB(BASE_DIR / "solar_history.db").get_latest_sample()
@@ -1352,7 +1359,7 @@ class SolarBackendService:
     def _get_today_cloud_summary(self) -> Dict[str, Any]:
         if self.mode != "SMARTESS_CLOUD":
             return {}
-        cloud_client = getattr(self.reader, "_smartess_client", None)
+        cloud_client = self.reader.get_smartess_client() if self.mode == "SMARTESS_CLOUD" else None
         if cloud_client is None:
             return {}
         daily_totals = getattr(cloud_client, "daily_cloud_totals", None) or {}
@@ -1363,7 +1370,7 @@ class SolarBackendService:
 
     def _publish_24h_history(self, include_cloud: bool = True) -> None:
         if self.mode == "SMARTESS_CLOUD":
-            cloud_client = getattr(self.reader, "_smartess_client", None)
+            cloud_client = self.reader.get_smartess_client() if self.mode == "SMARTESS_CLOUD" else None
             if cloud_client is not None:
                 cached = getattr(cloud_client, "_cached_24h_history", None)
                 if cached:
@@ -1501,7 +1508,7 @@ class SolarBackendService:
         try:
             if self.mode == "SMARTESS_CLOUD":
                 self.reader.read_telemetry()
-                cloud_client = getattr(self.reader, "_smartess_client", None)
+                cloud_client = self.reader.get_smartess_client() if self.mode == "SMARTESS_CLOUD" else None
                 if cloud_client is not None:
                     real_points = cloud_client.fetch_real_24h_history()
                     if real_points:

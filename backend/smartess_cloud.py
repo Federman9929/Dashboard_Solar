@@ -73,6 +73,7 @@ class SmartESSCloudClient:
         self.plant_alias: str = "Casa_Falla"
 
         self._lock = threading.Lock()
+        self._auth_lock = threading.Lock()
         self._base_telemetry: Optional[Dict[str, Any]] = None
         self._last_fetch_time: float = 0.0
         self._filtered_soc: Optional[float] = None
@@ -216,9 +217,10 @@ class SmartESSCloudClient:
             return False
 
     def _ensure_token(self) -> bool:
-        if not self.token or not self.secret or time.time() >= self.token_expire_time:
-            return self._login()
-        return True
+        with self._auth_lock:
+            if not self.token or not self.secret or time.time() >= self.token_expire_time:
+                return self._login()
+            return True
 
     def _load_device_info(self) -> None:
         try:
@@ -239,13 +241,48 @@ class SmartESSCloudClient:
                 f"Usando identificadores preconfigurados para {self.plant_alias} (PN: {self.pn}): {e}"
             )
 
-    def _api_get(self, action_query: str) -> Dict[str, Any]:
+    @staticmethod
+    def _is_auth_error(resp: Dict[str, Any]) -> bool:
+        err = resp.get("err")
+        desc = str(resp.get("desc", "")).upper()
+        if err in (4, 10, 12, 257, 258, 259, 260, 401, 403):
+            return True
+        return err not in (None, 0) and ("AUTH" in desc or "TOKEN" in desc or "SIGN" in desc)
+
+    def _clear_cached_token(self) -> None:
+        self.token = None
+        self.secret = None
+        self.token_expire_time = 0.0
+        try:
+            if self._token_cache_path.exists():
+                self._token_cache_path.unlink()
+        except Exception:
+            pass
+
+    def _api_get(self, action_query: str, retry_auth: bool = True) -> Dict[str, Any]:
+        with self._auth_lock:
+            if not self.token or not self.secret or time.time() >= self.token_expire_time:
+                if not self._login():
+                    return {}
+            tok = self.token
+            sec = self.secret
+
         salt = str(int(time.time() * 1000))
-        raw_sign = f"{salt}{self.secret}{self.token}{action_query}"
+        raw_sign = f"{salt}{sec}{tok}{action_query}"
         sign = hashlib.sha1(raw_sign.encode("utf-8")).hexdigest()
-        url = f"https://web.dessmonitor.com/public/?sign={sign}&salt={salt}&token={self.token}{action_query}"
+        url = f"https://web.dessmonitor.com/public/?sign={sign}&salt={salt}&token={tok}{action_query}"
         resp = self.session.get(url, timeout=(12, 12))
-        return resp.json()
+        data = resp.json()
+        if retry_auth and self._is_auth_error(data):
+            logger.warning(f"Token SmartESS rechazado (err={data.get('err')} {data.get('desc')}); re-autenticando...")
+            with self._auth_lock:
+                # Re-autenticar solo si otro hilo no renovó el token mientras hacíamos la petición
+                if self.token == tok:
+                    self._clear_cached_token()
+                    if not self._login():
+                        return data
+            return self._api_get(action_query, retry_auth=False)
+        return data
 
     def _background_sync_loop(self) -> None:
         while True:
@@ -273,11 +310,6 @@ class SmartESSCloudClient:
             f"&devcode={self.devcode}&pn={self.pn}&devaddr={self.devaddr}&sn={self.sn}&i18n=en_US"
         )
         resp = self._api_get(last_action)
-        if resp.get("err") in (257, 258, 401):
-            self.token = None
-            if not self._ensure_token():
-                return False
-            resp = self._api_get(last_action)
 
         items = resp.get("dat", [])
         if not isinstance(items, list) or not items:
