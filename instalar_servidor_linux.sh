@@ -69,13 +69,36 @@ fi
 
 # 3. Configurar Mosquitto escuchando en toda la red local (puerto 1883)
 echo "🔧 Configurando broker Mosquitto en 0.0.0.0:1883..."
-sudo mkdir -p /etc/mosquitto/conf.d
+sudo mkdir -p /etc/mosquitto/conf.d /var/lib/mosquitto /var/log/mosquitto
+if [ ! -f /etc/mosquitto/mosquitto.conf ]; then
+  sudo tee /etc/mosquitto/mosquitto.conf >/dev/null <<'EOF'
+persistence true
+persistence_location /var/lib/mosquitto/
+log_dest syslog
+include_dir /etc/mosquitto/conf.d
+EOF
+elif ! grep -q "conf.d" /etc/mosquitto/mosquitto.conf; then
+  echo "include_dir /etc/mosquitto/conf.d" | sudo tee -a /etc/mosquitto/mosquitto.conf >/dev/null
+fi
+
 sudo cp "$BACKEND_DIR/mosquitto/mosquitto_linux.conf" /etc/mosquitto/conf.d/solar_monitor.conf
+sudo chmod 755 /etc/mosquitto /etc/mosquitto/conf.d
+sudo chmod 644 /etc/mosquitto/mosquitto.conf /etc/mosquitto/conf.d/solar_monitor.conf
+sudo chown -R mosquitto:mosquitto /var/lib/mosquitto /var/log/mosquitto
+if command -v restorecon >/dev/null 2>&1; then
+  sudo restorecon -Rv /etc/mosquitto /var/lib/mosquitto /var/log/mosquitto >/dev/null 2>&1 || true
+fi
+
+sudo systemctl reset-failed mosquitto 2>/dev/null || true
 sudo systemctl enable --now mosquitto
 sudo systemctl restart mosquitto
 
-# Abrir puerto 1883/tcp si UFW está activo
-if command -v ufw >/dev/null 2>&1; then
+# Abrir puerto 1883/tcp en firewalld (Fedora) o UFW (Ubuntu/Debian)
+if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld; then
+  echo "🛡️  Abriendo puerto 1883/tcp en firewalld (Fedora)..."
+  sudo firewall-cmd --permanent --add-port=1883/tcp >/dev/null
+  sudo firewall-cmd --reload >/dev/null
+elif command -v ufw >/dev/null 2>&1; then
   if sudo ufw status | grep -qi "Status: active"; then
     echo "🛡️  Abriendo puerto 1883/tcp en UFW para los celulares de la casa..."
     sudo ufw allow 1883/tcp >/dev/null
@@ -89,6 +112,9 @@ if [ ! -d "$BACKEND_DIR/venv" ]; then
 fi
 "$BACKEND_DIR/venv/bin/pip" install --upgrade pip -q
 "$BACKEND_DIR/venv/bin/pip" install -r "$BACKEND_DIR/requirements.txt" -q
+if command -v chcon >/dev/null 2>&1; then
+  sudo chcon -R -t bin_t "$BACKEND_DIR/venv/bin" 2>/dev/null || true
+fi
 
 # No reutilizar caché de token viejo de otro equipo al migrar
 rm -f "$BACKEND_DIR/logs/.smartess_token.json"
